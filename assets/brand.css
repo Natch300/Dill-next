@@ -1,0 +1,79 @@
+:root {
+  --brand-night: #101622;
+  --brand-night-deep: #090e17;
+  --brand-lime: #d7fa52;
+  --brand-text: #f6f8ef;
+  --brand-slate: #a9b5c8;
+  --brand-border: #303c4e;
+  --brand-blue: #2c61e4;
+  --canvas: #eef1f5;
+  --surface: #fff;
+  --ink: #151e2e;
+  --muted: #536074;
+  --soft: #edf1f6;
+  --line: #d7dee8;
+  --green: #19263a;
+  --green-deep: #101622;
+  --radius: 14px;
+  --accent: var(--brand-lime);
+}
+
+.brand-mark.dill-mark {
+  display: inline-flex;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  background: transparent;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.dill-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.brand .dill-wordmark {
+  color: inherit;
+  font-family: var(--display);
+  font-size: 1.65rem;
+  font-weight: 800;
+  font-style: italic;
+  line-height: 1;
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.skip:not(:focus) {
+  clip-path: inset(50%);
+  height: 1px;
+  width: 1px;
+  padding: 0;
+  overflow: hidden;
+}
+
+.skip:focus {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  z-index: 1000;
+  color: var(--brand-night);
+  background: var(--brand-lime);
+  border-radius: 6px;
+}
+
+.btn {
+  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.btn:focus-visible, a:focus-visible, button:focus-visible, summary:focus-visible {
+  outline: 3px solid #507efa;
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn { transition: none; }
+}

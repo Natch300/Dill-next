@@ -1,47 +1,90 @@
 import {config} from '../config.js';
 import {isLiveMode} from './runtime-mode.js';
-import {demoState} from './demo.js';
-import {emptyState,dispatch} from './engine.js';
+import {OFFLINE_KEY,LEGACY_KEY,emptyOfflineState,migrateOfflineState} from './offline-state.js';
+import {emptyState,dispatch,modes,retireLegacyModes} from './engine.js';
+import {courtCheckIn} from './court-queues.js';
 import {PLATFORM_KEY,SESSION_KEY,clubStorageKey,memberRole} from './platform-domain.js';
-const DEMO='jn-courtyard-demo-v1',INVITES='jn-day-invites';
-// Retain the storage key so existing sample games survive the brand change.
-function updateSampleBrand(state){
-  if(state.settings.name==='JN Courtyard')state.settings.name='Dill Next';
-  if(['Courtyard club session','JN Courtyard club session'].includes(state.session.title))state.session.title='Dill Next club session';
-  if(state.session.title==='Saturday at the courtyard')state.session.title='Saturday on court';
-  if(state.tournament?.name==='Courtyard Weekend Cup')state.tournament.name='Dill Next Weekend Cup';
-  return state;
+const INVITES='jn-day-invites';
+
+function inviteScope(record){
+  if(!record.court_id)return null;
+  if(!Object.hasOwn(modes,record.play_mode))throw new Error('This check-in link has expired.');
+  return {courtId:record.court_id,mode:record.play_mode,eventId:record.event_id??null};
 }
+
+function verifyCourtScope(state,scope,sessionId){
+  if(sessionId&&sessionId!==state.session.id)throw new Error('This court check-in link has expired. Ask the organizer for a current code.');
+  if(!state.courts.some(court=>court.id===scope.courtId))throw new Error('This court check-in link has expired. The court is no longer in this session.');
+  if(scope.mode==='tournament'&&scope.eventId!==state.tournament?.id)throw new Error('This tournament check-in link has expired. Ask for the current event code.');
+}
+
 export class ClubStore extends EventTarget{
-  constructor(){super();const p=new URLSearchParams(location.search);this.live=isLiveMode(p);this.token=p.get('invite');this.clubId=p.get('club')||config.clubId;this.platformClub=p.has('club');this.storageKey=this.platformClub?clubStorageKey(this.clubId):DEMO;this.role='visitor';this.state=emptyState();this.version=0;this.status='Loading';this.pending=false;this.userId=null;}
+  constructor(){super();const p=new URLSearchParams(location.search);this.live=p.has('session')||(p.has('invite')&&p.get('live')==='1')||(p.has('club')&&isLiveMode(p));this.token=p.get('invite');this.clubId=p.get('session')||p.get('club')||config.clubId;this.platformClub=p.has('club');this.storageKey=this.platformClub?clubStorageKey(this.clubId):OFFLINE_KEY;this.role='visitor';this.state=emptyState();this.version=0;this.status='Loading';this.pending=false;this.userId=null;this.courtScope=null;}
   notify(){this.dispatchEvent(new Event('change'));}
   async rpc(name,args){const{data,error}=await this.client.rpc(name,args);if(error)throw new Error(error.message);return data;}
   localAccess(){
-    if(this.token){const inv=JSON.parse(localStorage.getItem(INVITES)||'[]').find(i=>i.token===this.token&&!i.revoked&&i.expires_at>Date.now());if(!inv)throw new Error('This day-play or display link has expired or been revoked.');if(inv.club_id!==this.clubId)throw new Error('This link belongs to a different club.');this.role=inv.role;const key='jn-day-user-'+this.token;this.userId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,this.userId);return;}
+    if(this.token){
+      const invite=JSON.parse(localStorage.getItem(INVITES)||'[]').find(i=>i.token===this.token&&!i.revoked&&i.expires_at>Date.now());
+      if(!invite)throw new Error('This day-play or display link has expired or been revoked.');
+      if(invite.club_id!==this.clubId)throw new Error('This link belongs to a different club.');
+      this.role=invite.role;
+      this.courtScope=inviteScope(invite);
+      this.inviteSessionId=invite.session_id;
+      const key=this.courtScope?'dill-next-court-guest-'+invite.session_id:'jn-day-user-'+this.token;
+      this.userId=sessionStorage.getItem(key)||crypto.randomUUID();
+      sessionStorage.setItem(key,this.userId);
+      return;
+    }
     if(!this.platformClub){this.role='organizer';return;}
     const db=JSON.parse(localStorage.getItem(PLATFORM_KEY)||'{}'),user=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null');this.userId=user?.id;this.clubRole=db.members?memberRole(db,this.clubId,this.userId):null;this.role=['owner','vice'].includes(this.clubRole)?'organizer':this.clubRole==='member'?'member':'visitor';
   }
   async init(){
-    if(!this.live){this.localAccess();if(!this.platformClub&&!localStorage.getItem(DEMO))localStorage.setItem(DEMO,JSON.stringify({state:demoState(),version:1}));await this.refresh();window.addEventListener('storage',e=>{if([this.storageKey,PLATFORM_KEY,INVITES].includes(e.key))this.refresh().catch(e=>this.offline(e));});document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.refresh().catch(e=>this.offline(e));});return;}
-    const{createClient}=await import('../vendor/supabase.js');this.client=createClient(config.supabaseUrl,config.supabaseKey);
+    if(!this.live){this.localAccess();if(!this.platformClub){const prepare=()=>{if(localStorage.getItem(OFFLINE_KEY))return;const legacy=JSON.parse(localStorage.getItem(LEGACY_KEY)||'null');localStorage.setItem(OFFLINE_KEY,JSON.stringify({state:legacy?migrateOfflineState(legacy.state):emptyOfflineState(),version:1}));};if(navigator.locks)await navigator.locks.request(OFFLINE_KEY,prepare);else prepare();}await this.refresh();window.addEventListener('storage',e=>{if([this.storageKey,PLATFORM_KEY,INVITES,'dill-next-active-play'].includes(e.key))this.refresh().catch(e=>this.offline(e));});document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.refresh().catch(e=>this.offline(e));});return;}
+    const{createClient}=await import('../vendor/supabase.js');this.client=createClient(config.supabaseUrl,config.supabaseKey,{auth:{storageKey:'dill-next-play-auth'}});
     const{data:{session}}=await this.client.auth.getSession();this.userId=session?.user.id||null;
-    if(this.token){if(!session){const{data,error}=await this.client.auth.signInAnonymously();if(error)throw error;this.userId=data.user.id;}const access=await this.rpc('accept_invite',{p_token:this.token});this.role=access.role;this.clubId=access.club_id;}
+    if(this.token){
+      if(!session){
+        const{data,error}=await this.client.auth.signInAnonymously();
+        if(error)throw error;
+        this.userId=data.user.id;
+      }
+      const access=await this.rpc('accept_invite',{p_token:this.token});
+      this.role=access.role;
+      this.clubId=access.club_id;
+      this.courtScope=inviteScope(access);
+    }
     else if(session){await this.refreshRole();}
     await this.refresh();
     this.channel=this.client.channel(`club-${this.clubId}`).on('postgres_changes',{event:'UPDATE',schema:'public',table:'club_revisions',filter:`club_id=eq.${this.clubId}`},()=>this.refresh().catch(e=>this.offline(e))).subscribe(status=>{if(status==='SUBSCRIBED')this.refresh().catch(e=>this.offline(e));if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status)){this.status='Reconnecting · changes paused';this.notify();}});
     window.addEventListener('online',()=>this.refresh().catch(e=>this.offline(e)));window.addEventListener('offline',()=>this.offline(new Error('Offline')));document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.refresh().catch(e=>this.offline(e));});this.poll=setInterval(()=>{if(!document.hidden)this.refresh().catch(e=>this.offline(e));},15000);
   }
   async refreshRole(){const{data,error}=await this.client.from('club_members').select('role').eq('club_id',this.clubId).eq('user_id',this.userId).maybeSingle();if(error)throw error;this.clubRole=data?.role;this.role=['organizer','owner','vice'].includes(this.clubRole)?'organizer':this.clubRole==='member'?'member':'visitor';}
-  offline(error){this.status='Offline · changes paused';this.lastError=error.message;if(/expired|revoked|membership|access/i.test(error.message)){this.role='visitor';this.state=emptyState();}this.notify();}
+  offline(error){this.status='Offline · changes paused';this.lastError=error.message;if(/expired|revoked|membership|access/i.test(error.message)){this.role='visitor';this.state=emptyState();this.courtScope=null;}this.notify();}
   async refresh(){
-    if(!this.live){this.localAccess();if(this.role==='visitor'){this.state=emptyState();this.status='Approved membership required';this.notify();return;}const saved=JSON.parse(localStorage.getItem(this.storageKey)||'null');if(!saved)throw new Error('Club not found in this browser.');this.state=this.platformClub?saved.state:updateSampleBrand(saved.state);this.version=saved.version;this.status='Saved in this browser';this.notify();return;}
-    if(!this.token&&this.userId)await this.refreshRole();if(this.role==='visitor'){this.state=emptyState();this.status='Sign in with an approved club account';this.notify();return;}
+    if(!this.live){
+      this.localAccess();
+      if(this.role==='visitor'){this.state=emptyState();this.status='Approved membership required';this.notify();return;}
+      const saved=JSON.parse(localStorage.getItem(this.storageKey)||'null');
+      if(!saved)throw new Error('Club not found in this browser.');
+      if(this.courtScope)verifyCourtScope(saved.state,this.courtScope,this.inviteSessionId);
+      this.state=retireLegacyModes(saved.state);
+      const shared=!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+this.state.session.id);
+      if(shared){location.replace(shared);return;}
+      if(this.state.session.title==='Offline Open Play')this.state.session.title='Open Play';
+      this.version=saved.version;this.status='Saved in this browser';this.notify();return;
+    }
+    if(!this.token&&this.userId)await this.refreshRole();if(this.role==='visitor'){this.state=emptyState();this.status="Open the session on the organizer's original browser";this.notify();return;}
     let result;if(this.role==='organizer'){const{data,error}=await this.client.from('club_state').select('payload,version').eq('club_id',this.clubId).single();if(error)throw error;result=data;}else if(this.role==='member')result=await this.rpc('read_member_board',{p_club:this.clubId});else result=await this.rpc('read_board',{p_token:this.token});
-    if(result.version>=this.version){this.state=result.payload;this.version=result.version;}this.status='Live · connected';this.notify();
+    if(result.version>=this.version){
+      if(this.token&&'court_id' in result)this.courtScope=inviteScope(result);
+      this.state=retireLegacyModes(result.payload);
+      this.version=result.version;
+    }
+    this.status='Live · connected';this.notify();
   }
-  async localWrite(transform){const save=()=>{const saved=JSON.parse(localStorage.getItem(this.storageKey));const next=transform(saved);if(!this.platformClub)updateSampleBrand(next.state);localStorage.setItem(this.storageKey,JSON.stringify(next));this.state=next.state;this.version=next.version;};if(navigator.locks)await navigator.locks.request(this.storageKey,save);else save();this.notify();}
+  async localWrite(transform){const save=()=>{const saved=JSON.parse(localStorage.getItem(this.storageKey));if(!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+saved.state.session.id))throw new Error('This session now uses phone check-in. Reopen Open Play to continue.');const next=transform(saved);localStorage.setItem(this.storageKey,JSON.stringify(next));this.state=next.state;this.version=next.version;};if(navigator.locks)await navigator.locks.request(this.storageKey,save);else save();this.notify();}
   async run(command,payload={}){
-    if(!this.live)this.localAccess();if(this.role!=='organizer')throw new Error('Club owner or vice owner access is required.');if(this.pending)throw new Error('Wait for the previous action to save.');if(this.live&&this.status!=='Live · connected')throw new Error('Reconnect before making changes.');this.pending=true;
+    if(!this.live)this.localAccess();if(this.role!=='organizer')throw new Error('Organizer access is required.');if(this.pending)throw new Error('Wait for the previous action to save.');if(this.live&&this.status!=='Live · connected')throw new Error('Reconnect before making changes.');this.pending=true;
     try{const expected=this.version,next=dispatch(this.state,command,payload);if(this.live){const result=await this.rpc('commit_club',{p_club:this.clubId,p_expected:expected,p_payload:next,p_action:command});this.state=result.payload;this.version=result.version;this.notify();}else await this.localWrite(saved=>{if(saved.version!==expected)throw new Error('STALE');return{state:next,version:expected+1};});return this.state;
     }catch(error){if(error.message.includes('STALE')){await this.refresh();throw new Error('Another organizer changed this club. Current courts and scores are shown; review and retry.');}throw error;}finally{this.pending=false;}
   }
@@ -50,13 +93,122 @@ export class ClubStore extends EventTarget{
   async guest(action,payload={}){
     if(this.live){await this.rpc(this.role==='member'?'member_play_action':'guest_action',this.role==='member'?{p_club:this.clubId,p_action:action,p_data:payload}:{p_token:this.token,p_action:action,p_data:payload});await this.refresh();return;}
     this.localAccess();if(!['guest','member'].includes(this.role))throw new Error('Player or visitor access required.');
-    await this.localWrite(saved=>{let state=saved.state;const entry=state.open.find(e=>e.playerIds.includes(this.userId));
-      if(action==='join'){if(entry)throw new Error('You are already checked in.');const db=JSON.parse(localStorage.getItem(PLATFORM_KEY)||'{}'),profile=db.profiles?.find(p=>p.id===this.userId);
-        if(!state.players.some(p=>p.id===this.userId)){state=dispatch(state,'add-player',{id:this.userId,name:this.role==='member'?profile.display_name:payload.name,skill:payload.skill});state.players.find(p=>p.id===this.userId).source=this.role==='member'?'member':'visitor';}
-        const ids=[this.userId];if(payload.partner){const id=crypto.randomUUID();state=dispatch(state,'add-player',{id,name:payload.partner,skill:payload.skill});Object.assign(state.players.find(p=>p.id===id),{source:'visitor',managedBy:this.userId});ids.push(id);}state=dispatch(state,'join',{mode:'open',playerIds:ids});
-      }else if(!entry)throw new Error('No check-in found.');else if(action==='ready'){for(const id of entry.playerIds.filter(id=>id===this.userId||state.players.find(p=>p.id===id)?.managedBy===this.userId))state=dispatch(state,'ready',{id:entry.id,playerId:id});}else if(['toggle-pause','leave'].includes(action))state=dispatch(state,'queue-action',{id:entry.id,mode:'open',action:action==='leave'?'remove':entry.status==='paused'?'resume':'pause'});else throw new Error('This action is not allowed.');return{state,version:saved.version+1};});
+    await this.localWrite(saved=>{
+      // Recheck the token and session inside the same lock as the write.
+      this.localAccess();
+      let state=retireLegacyModes(saved.state);
+      const scope=this.courtScope;
+      const mode=scope?.mode??'open';
+      if(scope)verifyCourtScope(state,scope,this.inviteSessionId);
+      const entry=scope
+        ?courtCheckIn(state,mode,scope.courtId,this.userId)
+        :state.open.find(row=>row.playerIds.includes(this.userId));
+      if(action==='join'){
+        if(entry)throw new Error('You are already checked in.');
+        const db=JSON.parse(localStorage.getItem(PLATFORM_KEY)||'{}');
+        const profile=db.profiles?.find(p=>p.id===this.userId);
+        if(!state.players.some(p=>p.id===this.userId)){
+          state=dispatch(state,'add-player',{id:this.userId,name:this.role==='member'?profile?.display_name:payload.name,skill:payload.skill});
+          state.players.find(p=>p.id===this.userId).source=this.role==='member'?'member':'visitor';
+        }
+        const ids=[this.userId];
+        const partner=String(payload.partner??'').trim();
+        if(partner){
+          const id=crypto.randomUUID();
+          state=dispatch(state,'add-player',{id,name:partner,skill:payload.skill});
+          Object.assign(state.players.find(p=>p.id===id),{source:'visitor',managedBy:this.userId});
+          ids.push(id);
+        }
+        state=dispatch(state,'join',{...scope,mode,playerIds:ids});
+      }else if(!entry){
+        throw new Error('No check-in found.');
+      }else if(action==='ready'&&mode==='open'){
+        for(const id of this.guestPlayerIds(state,entry)){
+          state=dispatch(state,'ready',{id:entry.id,playerId:id});
+        }
+      }else if(action==='leave'||(action==='toggle-pause'&&mode!=='tournament')){
+        const paused=entry.status==='paused';
+        const leaving=action==='leave';
+        const playerIds=scope&&leaving?this.guestPlayerIds(state,entry):undefined;
+        state=dispatch(state,'queue-action',{id:entry.id,mode,action:leaving?'remove':paused?'resume':'pause',playerIds});
+      }else{
+        throw new Error('This action is not allowed.');
+      }
+      return {state,version:saved.version+1};
+    });
   }
-  async invite(role){if(this.role!=='organizer')throw new Error('Club management access required.');if(this.live)return this.rpc('create_invite',{p_club:this.clubId,p_role:role,p_hours:12});const inv={token:crypto.randomUUID()+crypto.randomUUID(),club_id:this.clubId,role,expires_at:Date.now()+12*3600000,revoked:false};const save=()=>{const all=JSON.parse(localStorage.getItem(INVITES)||'[]');all.push(inv);localStorage.setItem(INVITES,JSON.stringify(all));};if(navigator.locks)await navigator.locks.request(INVITES,save);else save();return{token:inv.token,expires_at:new Date(inv.expires_at).toISOString()};}
+  guestPlayerIds(state,entry){
+    return entry.playerIds.filter(id=>id===this.userId||state.players.find(player=>player.id===id)?.managedBy===this.userId);
+  }
+  async invite(role,scope){
+    if(this.role!=='organizer')throw new Error('Club management access required.');
+    const hours=12;
+    if(scope&&(role!=='guest'||!Object.hasOwn(modes,scope.mode)||!scope.courtId))throw new Error('Choose a court and play mode for check-in.');
+    if(this.live){
+      return scope
+        ?this.rpc('create_court_invite',{p_club:this.clubId,p_court:scope.courtId,p_mode:scope.mode,p_hours:hours})
+        :this.rpc('create_invite',{p_club:this.clubId,p_role:role,p_hours:hours});
+    }
+    const invite={token:crypto.randomUUID()+crypto.randomUUID(),club_id:this.clubId,role,expires_at:Date.now()+hours*3600000,revoked:false};
+    if(scope){
+      const book=JSON.parse(localStorage.getItem(this.storageKey)||'null')?.state;
+      if(!book)throw new Error('Club not found in this browser.');
+      const court=book.courts.find(item=>item.id===scope.courtId);
+      if(!court||court.status==='closed')throw new Error('Open this court before creating a check-in code.');
+      const eventId=scope.mode==='tournament'?book.tournament?.id:null;
+      if(scope.mode==='tournament'&&!eventId)throw new Error('Create a tournament before creating its check-in code.');
+      Object.assign(invite,{court_id:scope.courtId,play_mode:scope.mode,event_id:eventId,session_id:book.session.id});
+    }
+    const save=()=>{
+      const all=JSON.parse(localStorage.getItem(INVITES)||'[]');
+      all.push(invite);
+      localStorage.setItem(INVITES,JSON.stringify(all));
+    };
+    if(navigator.locks)await navigator.locks.request(INVITES,save);else save();
+    const {token,court_id,play_mode,event_id}=invite;
+    return {token,expires_at:new Date(invite.expires_at).toISOString(),court_id,play_mode,event_id};
+  }
   async revokeInvites(){if(this.role!=='organizer')throw new Error('Club management access required.');if(this.live)return this.rpc('revoke_invites',{p_club:this.clubId});const save=()=>{const all=JSON.parse(localStorage.getItem(INVITES)||'[]');all.filter(i=>i.club_id===this.clubId).forEach(i=>i.revoked=true);localStorage.setItem(INVITES,JSON.stringify(all));};if(navigator.locks)await navigator.locks.request(INVITES,save);else save();}
-  async resetDemo(){if(this.live||this.platformClub)throw new Error('Only the starter clubhouse can be restored.');await this.localWrite(saved=>({state:demoState(),version:saved.version+1}));}
+  async enableSharing(scope){
+    if(this.live)return;
+    if(this.pending)throw new Error('Wait for the current save to finish.');
+    const {createClient}=await import('../vendor/supabase.js');
+    const client=createClient(config.supabaseUrl,config.supabaseKey,{auth:{storageKey:'dill-next-play-auth'}});
+    const {data:{session},error:sessionError}=await client.auth.getSession();if(sessionError)throw sessionError;
+    if(!session){const {error}=await client.auth.signInAnonymously();if(error)throw new Error('Phone check-in is not available yet. The site administrator needs to enable anonymous sessions in Supabase. You can still add players on this device.');}
+    // Serialize local writes while copying: a second tab cannot join halfway through this snapshot.
+    const share=async()=>{
+      const saved=JSON.parse(localStorage.getItem(this.storageKey));
+      const shareKey='dill-next-shared-'+saved.state.session.id;
+      let url=localStorage.getItem(shareKey);
+      if(!url){
+        const {data,error}=await client.rpc('start_open_play',{p_payload:retireLegacyModes(saved.state)});
+        if(error)throw new Error('Could not enable phone check-in: '+error.message);
+        url=`club.html?session=${data.club_id}&live=1#open/queue`;
+        localStorage.setItem(shareKey,url);
+        localStorage.setItem('dill-next-active-play',url);
+      }
+      const redirect=new URL(url,location.href);
+      redirect.searchParams.set('share','1');
+      if(scope){
+        redirect.searchParams.set('court',scope.courtId);
+        redirect.searchParams.set('playMode',scope.mode);
+        redirect.hash=scope.mode+'/courts';
+      }
+      location.href=redirect.href;
+    };
+    if(navigator.locks)await navigator.locks.request(this.storageKey,share);else await share();
+  }
+  async newSession(){
+    if(this.role!=='organizer')throw new Error('Organizer access is required.');
+    if(this.state.matches.some(m=>m.courtId))throw new Error('Finish or release active games before starting a new session.');
+    if(this.live)await this.revokeInvites();
+    const state=emptyOfflineState();state.settings={...this.state.settings};state.courts=this.state.courts.map(c=>({...c,status:'available',matchId:null}));
+    const expected=this.version;
+    const save=()=>{const previous=JSON.parse(localStorage.getItem(OFFLINE_KEY)||'null');if(!this.live&&previous?.version!==expected)throw new Error('The session changed. Review it before starting a new one.');localStorage.setItem(OFFLINE_KEY,JSON.stringify({state,version:(previous?.version||0)+1}));};
+    if(navigator.locks)await navigator.locks.request(OFFLINE_KEY,save);else save();
+    localStorage.removeItem('dill-next-active-play');
+    location.href='club.html?play=1#open/queue';
+  }
+  async resetOffline(){if(this.live||this.platformClub)throw new Error('Start a new session from the organizer controls.');await this.localWrite(saved=>({state:emptyOfflineState(),version:saved.version+1}));}
 }

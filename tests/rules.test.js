@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startScore, rally, undo, scoreCall, serviceCourt, validResult } from '../js/scoring.js';
-import { emptyState, dispatch, nextGroup, validateState, mixerStandings } from '../js/engine.js';
+import { emptyState, dispatch, nextGroup, validateState } from '../js/engine.js';
 import { generateTournament, resolveMatches, correctTournament, standings, uid } from '../js/tournament.js';
 import { demoState } from '../js/demo.js';
 const event = (count, format='single', extra={}) => ({id:uid(),name:'Test',format,division:'Open singles',target:11,margin:2,pools:2,qualify:2,entrants:Array.from({length:count},(_,i)=>({id:uid(),name:`Seed ${i+1}`,playerIds:[uid()]})),...extra});
@@ -82,22 +82,13 @@ test('Open Play keeps partners together, skips paused entries, restores arrivals
 test('duplicate check-ins and cross-mode player/court bookings fail',()=>{
   let s=roster(8);for(const p of s.players)s=dispatch(s,'join',{playerIds:[p.id]});assert.throws(()=>dispatch(s,'join',{playerIds:[s.players[0].id]}),/already checked/);
   s=dispatch(s,'call-next');assert.throws(()=>dispatch(s,'call-next',{courtId:s.courts[0].id}),/unavailable/);
-  for(let i=0;i<4;i+=2)s=dispatch(s,'join',{mode:'challenge',playerIds:s.players.slice(i,i+2).map(p=>p.id)});
-  assert.throws(()=>dispatch(s,'challenge-start'),/eligible/);assert.throws(()=>dispatch(s,'court-status',{id:s.courts[0].id,status:'closed'}),/release/);
+  s=dispatch(s,'new-tournament',{division:'Open singles'});
+  for(const p of s.players.slice(0,2))s=dispatch(s,'register-entrant',{playerIds:[p.id]});
+  s=dispatch(s,'generate-tournament');
+  assert.throws(()=>dispatch(s,'assign-match',{matchId:s.matches.at(-1).id,courtId:s.courts[1].id}),/already assigned/);
+  assert.throws(()=>dispatch(s,'court-status',{id:s.courts[0].id,status:'closed'}),/release/);
 });
-test('mixer prioritizes sit-outs and balances games; paused players are skipped',()=>{
-  let s=roster(10);s=dispatch(s,'settings',{courts:2});for(const p of s.players)s=dispatch(s,'mixer-add',{playerId:p.id});s=dispatch(s,'mixer-round');
-  const sit=s.mixer.filter(e=>e.lastSat===1).map(e=>e.playerId);assert.equal(sit.length,2);
-  for(const m of [...s.matches])s=dispatch(s,'save-result',{matchId:m.id,result:[11,6]});s=dispatch(s,'mixer-round');
-  const active=s.matches.filter(m=>m.courtId).flatMap(m=>m.sides.flatMap(e=>e.playerIds));assert(sit.every(id=>active.includes(id)));assert.equal(mixerStandings(s).filter(p=>p.games===1).length,8);
-});
-test('challenge winner stays once, then rotates at two consecutive wins',()=>{
-  let s=roster(6);for(let i=0;i<6;i+=2)s=dispatch(s,'join',{mode:'challenge',playerIds:s.players.slice(i,i+2).map(p=>p.id)});
-  s.challenge.forEach((e,i)=>e.arrived=100+i);s=dispatch(s,'challenge-start');const winner=s.matches[0].sides[0].id;
-  s=dispatch(s,'save-result',{matchId:s.matches[0].id,result:[11,5]});assert.equal(s.challenge.find(e=>e.id===winner).streak,1);assert.equal(s.matches[1].sides[0].id,winner);
-  s=dispatch(s,'save-result',{matchId:s.matches[1].id,result:[11,5]});assert.equal(s.challenge.find(e=>e.id===winner).streak,0);assert.equal(s.courts.filter(c=>c.matchId).length,0);
-});
-test('full demo is valid, serializable and has all four modes',()=>{const s=demoState();assert(validateState(s));assert.equal(s.courts.length,3);assert.equal(s.players.length,24);assert(s.mixer.length&&s.challenge.length&&s.tournament);assert(validateState(JSON.parse(JSON.stringify(s))));});
+test('the sample is serializable and uses Open Play and Tournament',()=>{const s=demoState();assert(validateState(s));assert.equal(s.courts.length,3);assert.equal(s.players.length,24);assert(s.open.length&&s.tournament);assert.deepEqual(s.mixer,[]);assert.deepEqual(s.challenge,[]);assert(validateState(JSON.parse(JSON.stringify(s))));});
 test('court removals and date ranges are guarded; demo removal keeps real players',()=>{
   let s=demoState();assert.throws(()=>dispatch(s,'settings',{courts:1}),/active games/);
   assert.throws(()=>dispatch(s,'new-tournament',{confirm:true,start:'2026-12-02T10:00+08:00',end:'2026-12-01T10:00+08:00'}),/End must/);

@@ -2,7 +2,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { emptyState, dispatch } from '../js/engine.js';
-import { demoState } from '../js/demo.js';
+import { tournamentRules } from '../js/tournament.js';
 import { config } from '../config.js';
 const db = new PGlite();
 // Emulate Supabase's Auth SQL contract and roles. No remote project is modified.
@@ -30,7 +30,25 @@ await check('guest accepts valid invite; invalid invite denied',async()=>{await 
 await check('guest can check in with partner; spoofed player identity is ignored',async()=>{await rpc('guest_action',[token,'join',{name:'Guest player',skill:'Beginner',partner:'Partner player',user_id:org,playerIds:[org]}]);const board=await rpc('read_board',[token]);const entry=board.payload.open.find(e=>e.playerIds.includes(guest));assert(entry);assert.equal(entry.playerIds.length,2);assert(!entry.playerIds.includes(org));assert.equal((await db.query('select * from public.club_state')).rows.length,0);assert.equal((await db.query('select * from public.club_revisions')).rows.length,1);});
 await check('guest duplicate join, other-player action and organizer actions rejected',async()=>{await assert.rejects(rpc('guest_action',[token,'join',{name:'Again',skill:'Beginner'}]),/already checked/);await assert.rejects(rpc('guest_action',[token,'score',{playerId:org}]),/not permitted/);await assert.rejects(rpc('commit_club',[club,2,payload,'attack']),/Organizer/);const before=await rpc('read_board',[token]);await rpc('guest_action',[token,'toggle-pause',{playerId:org}]);const after=await rpc('read_board',[token]);assert.equal(after.payload.open.find(e=>e.playerIds.includes(guest)).status,'paused');assert.equal(after.payload.open.find(e=>!e.playerIds.includes(guest)).status,before.payload.open.find(e=>!e.playerIds.includes(guest)).status);});
 await check('display role receives limited board and cannot check in or mutate',async()=>{await as(viewer);assert.equal((await rpc('accept_invite',[displayToken])).role,'display');const board=await rpc('read_board',[displayToken]);assert(!('events'in board.payload));assert(!JSON.stringify(board).includes('token_hash'));await assert.rejects(rpc('guest_action',[displayToken,'join',{name:'Bad',skill:'Beginner'}]),/Guest check-in/);await assert.rejects(rpc('commit_club',[club,3,payload,'attack']),/Organizer/);});
-await check('database rejects double-booked courts and player duplication atomically',async()=>{await as(org);let st=(await db.query('select * from public.club_state where club_id=$1',[club])).rows[0];let next=demoState();next.session=st.payload.session;const good=await rpc('commit_club',[club,st.version,next,'demo']);const bad=structuredClone(next),live=bad.matches.filter(m=>m.courtId);live[1].courtId=live[0].courtId;await assert.rejects(rpc('commit_club',[club,good.version,bad,'bad-booking']),/booked/);assert.equal((await db.query('select version from public.club_state where club_id=$1',[club])).rows[0].version,good.version);const dup=structuredClone(next);dup.matches.filter(m=>m.courtId)[1].sides[0].playerIds[0]=dup.matches[0].sides[0].playerIds[0];await assert.rejects(rpc('commit_club',[club,good.version,dup,'bad-player']),/already on court/);});
+await check('database rejects double-booked courts and player duplication atomically',async()=>{
+  await as(org);
+  const st=(await db.query('select * from public.club_state where club_id=$1',[club])).rows[0];
+  let next=emptyState();
+  next.session=st.payload.session;
+  for(let i=0;i<8;i++){
+    next=dispatch(next,'register-and-join',{name:'Player '+i,skill:'Intermediate',mode:'open'});
+  }
+  next=dispatch(next,'call-next',{courtId:next.courts[0].id});
+  next=dispatch(next,'call-next',{courtId:next.courts[1].id});
+  const good=await rpc('commit_club',[club,st.version,next,'two-calls']);
+  const bad=structuredClone(next);
+  bad.matches[1].courtId=bad.matches[0].courtId;
+  await assert.rejects(rpc('commit_club',[club,good.version,bad,'bad-booking']),/booked/);
+  assert.equal((await db.query('select version from public.club_state where club_id=$1',[club])).rows[0].version,good.version);
+  const duplicate=structuredClone(next);
+  duplicate.matches[1].sides[0].playerIds[0]=duplicate.matches[0].sides[0].playerIds[0];
+  await assert.rejects(rpc('commit_club',[club,good.version,duplicate,'bad-player']),/already on court/);
+});
 await check('revoked invites deny existing sessions and realtime revision access',async()=>{await as(org);await rpc('revoke_invites',[club]);await as(guest);await assert.rejects(rpc('read_board',[token]),/expired/);await assert.rejects(rpc('guest_action',[token,'leave',{}]),/expired/);assert.equal((await db.query('select * from public.club_revisions')).rows.length,0);});
 await check('expired invitations are rejected',async()=>{await as(org);const fresh=(await rpc('create_invite',[club,'guest',1])).token;await db.exec('reset role');await db.query('update public.club_invites set expires_at=now()-interval \'1 second\' where club_id=$1',[club]);await as(guest);await assert.rejects(rpc('accept_invite',[fresh]),/expired/);});
 await db.exec('reset role; alter table auth.users add column is_anonymous boolean default false;');
@@ -91,6 +109,362 @@ await check('manually paired independent visitors confirm only their own readine
   next=dispatch(next,'call-next');await rpc('commit_club',[secondClub,st.version,next,'test-ready']);
   await as(viewer);await rpc('guest_action',[day,'ready',{}]);let board=await rpc('read_board',[day]);let entry=board.payload.open.find(e=>e.playerIds.includes(viewer));assert.deepEqual(entry.readyIds,[viewer]);
   await as(guest);await rpc('guest_action',[day,'ready',{}]);board=await rpc('read_board',[day]);entry=board.payload.open.find(e=>e.playerIds.includes(viewer));assert.equal(entry.readyIds.length,2);
+});
+await check('visual pairings and tournament lineups persist through the existing authorized club RPC',async()=>{
+  await as(org);let st=(await db.query('select * from public.club_state where club_id=$1',[ownedClub])).rows[0],next=st.payload;
+  for(const name of ['Board One','Board Two','Board Three','Board Four'])next=dispatch(next,'add-player',{name,skill:'Intermediate'});
+  const players=next.players.slice(-4),rows=[{playerIds:players.slice(0,2).map(p=>p.id)},{playerIds:players.slice(2).map(p=>p.id)}];
+  next=dispatch(next,'save-open-pairings',{rows});let committed=await rpc('commit_club',[ownedClub,st.version,next,'save-open-pairings']);
+  assert(committed.payload.open.some(e=>e.playerIds.includes(players[0].id)&&e.playerIds.includes(players[1].id)));
+  next=dispatch(committed.payload,'new-tournament',{format:'double',division:'Open doubles'});next=dispatch(next,'set-tournament-lineup',{eventId:next.tournament.id,rows});
+  committed=await rpc('commit_club',[ownedClub,committed.version,next,'set-tournament-lineup']);assert.equal(committed.payload.tournament.entrants.length,2);
+  await as(viewer);await assert.rejects(rpc('commit_club',[ownedClub,committed.version,committed.payload,'save-open-pairings']),/Organizer/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/003_open_play.sql','utf8'));
+let shared;
+await check('anonymous organizer can create a shared session without profile, pass or membership approval',async()=>{
+  await db.query('update auth.users set is_anonymous=true where id=$1',[viewer]);await as(viewer);
+  let state=dispatch(emptyState(),'register-and-join',{name:'No account player',skill:'Beginner',mode:'open'});
+  shared=await rpc('start_open_play',[state]);assert.equal(shared.payload.players.length,1);
+  const retry=await rpc('start_open_play',[state]);assert.equal(retry.club_id,shared.club_id);
+  shared=await rpc('commit_club',[shared.club_id,1,dispatch(shared.payload,'settings',{sessionTitle:'Friday games'}),'settings']).then(value=>({...value,club_id:shared.club_id}));
+  assert.equal(shared.payload.session.title,'Friday games');
+  await as(org);await assert.rejects(rpc('start_open_play',[state]),/another organizer/);
+  await as(null,'anon');await assert.rejects(rpc('start_open_play',[state]),/permission denied/);
+});
+await check('shared session QR guests join without membership and cannot manage games',async()=>{
+  await as(viewer);const invite=await rpc('create_invite',[shared.club_id,'guest',12]);await as(guest);await rpc('accept_invite',[invite.token]);
+  await rpc('guest_action',[invite.token,'join',{name:'QR player',skill:'Intermediate',partner:'QR partner'}]);
+  const board=await rpc('read_board',[invite.token]);assert.equal(board.payload.open.find(e=>e.playerIds.includes(guest)).playerIds.length,2);
+  await assert.rejects(rpc('commit_club',[shared.club_id,board.version,board.payload,'attack']),/Organizer/);
+  await as(viewer);await rpc('revoke_invites',[shared.club_id]);await as(guest);await assert.rejects(rpc('read_board',[invite.token]),/expired/);
+});
+await check('history is private, can be updated by its account, and denies anonymous play identities',async()=>{
+  await as(org);const eventId=shared.payload.session.id;
+  const insert='insert into public.event_history(user_id,event_id,title,summary,snapshot) values($1,$2,$3,$4,$5)';
+  await db.query(insert,[org,eventId,'Friday games',{players:1,games:0},shared.payload]);
+  assert.equal((await db.query('select * from public.event_history')).rows.length,1);
+  await db.query('update public.event_history set title=$1 where event_id=$2',['Friday games updated',eventId]);
+  await as(stranger);assert.equal((await db.query('select * from public.event_history')).rows.length,0);
+  await assert.rejects(db.query(insert,[org,crypto.randomUUID(),'Other',{},shared.payload]),/row-level security/);
+  await as(viewer);await assert.rejects(db.query(insert,[viewer,eventId,'Anonymous',{},shared.payload]),/row-level security/);
+  await as(null,'anon');await assert.rejects(db.query('select * from public.event_history'),/permission denied/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/004_tournament_scoring.sql','utf8'));
+await check('stage targets persist online and validate live, reported, corrected and archived results',async()=>{
+  await as(viewer);let state=emptyState();for(let i=0;i<8;i++)state=dispatch(state,'add-player',{name:'Stage '+i,skill:'Intermediate'});
+  state=dispatch(state,'new-tournament',{division:'Open singles',earlyTarget:11,semifinalTarget:15,finalTarget:21,playForThird:true});
+  state=dispatch(state,'set-tournament-lineup',{eventId:state.tournament.id,rows:state.players.map(p=>({playerIds:[p.id]}))});state=dispatch(state,'generate-tournament');
+  const session=await rpc('start_open_play',[state]);let version=session.version;
+  const save=async()=>{const result=await rpc('commit_club',[session.club_id,version,state,'stage-scoring']);version=result.version;state=result.payload;};
+  const first=state.matches.find(m=>m.status==='ready');state=dispatch(state,'start-score',{matchId:first.id,courtId:state.courts[0].id});await save();
+  const invalid=structuredClone(state);invalid.matches.find(m=>m.id===first.id).rules.target=15;
+  await assert.rejects(rpc('commit_club',[session.club_id,version,invalid,'mismatch']),/rules do not match/);
+  for(let i=0;i<11;i++)state=dispatch(state,'rally',{matchId:first.id,side:0});state=dispatch(state,'save-result',{matchId:first.id});await save();
+  while(state.matches.some(m=>m.status==='ready')){const m=state.matches.find(m=>m.status==='ready'),rules=tournamentRules(state.tournament,m,state.matches);state=dispatch(state,'save-result',{matchId:m.id,result:[rules.target,0]});await save();}
+  const final=state.matches.find(m=>m.round===3&&!m.thirdPlace);assert.equal(final.rules.target,21);
+  const bronze=state.matches.find(m=>m.thirdPlace);
+  assert.equal(state.tournament.playForThird,true);
+  assert.equal(bronze.rules.target,21);
+  assert.equal(bronze.status,'final');
+  assert.deepEqual(bronze.sides.map(side=>side.id),bronze.sources.map(source=>state.matches.find(m=>m.id===source.match).loser));
+  const bad=structuredClone(state);bad.matches.find(m=>m.id===final.id).result=[11,0];await assert.rejects(rpc('commit_club',[session.club_id,version,bad,'short-final']),/Invalid final score/);
+  state=dispatch(state,'edit-result',{matchId:final.id,result:[22,20]});await save();
+  state=dispatch(state,'new-tournament',{confirm:true});await save();assert.equal(state.events.length,1);assert.equal(state.events[0].playForThird,true);
+});
+await check('pool playoffs and substitutions persist online without changing historical participants',async()=>{
+  await as(viewer);let state=emptyState();for(let i=0;i<12;i++)state=dispatch(state,'add-player',{name:'Pool player '+i,skill:'Intermediate'});
+  state=dispatch(state,'new-tournament',{format:'pool',division:'Open doubles',pools:2,qualify:2,earlyTarget:11,semifinalTarget:15,finalTarget:21});
+  state=dispatch(state,'set-tournament-lineup',{eventId:state.tournament.id,rows:Array.from({length:6},(_,i)=>({playerIds:state.players.slice(2*i,2*i+2).map(p=>p.id)}))});state=dispatch(state,'generate-tournament');
+  const session=await rpc('start_open_play',[state]);let version=session.version;
+  for(const m of [...state.matches])state=dispatch(state,'save-result',{matchId:m.id,result:[11,0]});
+  let result=await rpc('commit_club',[session.club_id,version,state,'pool-finish']);state=result.payload;version=result.version;assert.equal(state.matches.filter(m=>m.section==='Playoffs').length,3);
+  const original=structuredClone(state.matches.filter(m=>m.status==='final')),team=state.matches.find(m=>m.section==='Playoffs'&&m.status==='ready').sides[0];
+  state=dispatch(state,'substitute-player',{mode:'tournament',eventId:state.tournament.id,entryId:team.id,outgoingId:team.playerIds[0],replacementId:'new',name:'Online substitute',skill:'Advanced'});
+  result=await rpc('commit_club',[session.club_id,version,state,'substitute-player']);assert.deepEqual(result.payload.matches.filter(m=>m.status==='final'),original);assert(result.payload.players.some(p=>p.name==='Online substitute'));
+  await as(guest);await assert.rejects(rpc('commit_club',[session.club_id,result.version,result.payload,'substitute-player']),/Organizer/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/005_court_queues.sql','utf8'));
+await check('court QR binds guests to its court and mode, enforces capacity, and rolls back a rejected pair',async()=>{
+  const state=emptyState();
+  const [first,second]=state.courts.map(court=>court.id);
+  for(let i=0;i<15;i++){
+    const id=crypto.randomUUID();
+    state.players.push({id,name:`Court player ${i+1}`,skill:'Intermediate'});
+    state.open.push({id:crypto.randomUUID(),courtId:first,playerIds:[id],name:`Court player ${i+1}`,
+      arrived:i,status:i===14?'paused':'waiting',readyIds:[],streak:0});
+  }
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const [firstInvite,secondInvite]=await Promise.all([
+    rpc('create_court_invite',[session.club_id,first,'open',12]),
+    rpc('create_court_invite',[session.club_id,second,'open',12]),
+  ]);
+  const genericInvite=await rpc('create_invite',[session.club_id,'guest',12]);
+  await as(guest);
+  await assert.rejects(rpc('create_court_invite',[session.club_id,second,'open',12]),/Organizer/);
+  await assert.rejects(rpc('guest_action',[firstInvite.token,'join',{name:'QR player',skill:'Intermediate'}]),/access required/);
+  const access=await rpc('accept_invite',[firstInvite.token]);
+  assert.equal(access.court_id,first);
+  assert.equal(access.play_mode,'open');
+  await assert.rejects(rpc('guest_action',[firstInvite.token,'join',{name:'QR player',skill:'Intermediate',partner:'Partner',
+    courtId:second,mode:'mixer',playerIds:[org]}]),/limit is 16/);
+  assert.equal((await rpc('read_board',[firstInvite.token])).version,session.version);
+  await rpc('guest_action',[firstInvite.token,'join',{name:'QR player',skill:'Intermediate',courtId:second,mode:'mixer'}]);
+  const board=await rpc('read_board',[firstInvite.token]);
+  assert.deepEqual(board.payload.courts.map(c=>c.id),[first]);
+  assert.equal(board.payload.open.length,16);
+  assert.equal(board.payload.open.find(e=>e.playerIds.includes(guest)).courtId,first);
+  assert.equal(board.payload.mixer.length,0);
+  assert.equal(board.payload.players.length,16);
+  assert(!JSON.stringify(board).includes('token_hash'));
+  await rpc('accept_invite',[secondInvite.token]);
+  await assert.rejects(rpc('guest_action',[secondInvite.token,'join',{name:'QR player',skill:'Intermediate'}]),/already checked in/);
+  await assert.rejects(rpc('guest_action',[secondInvite.token,'leave',{}]),/No check-in/);
+  await rpc('accept_invite',[genericInvite.token]);
+  await assert.rejects(rpc('guest_action',[genericInvite.token,'leave',{}]),/QR link for your court/);
+  await as(stranger);
+  await rpc('accept_invite',[secondInvite.token]);
+  await rpc('guest_action',[secondInvite.token,'join',{name:'Other court player',skill:'Advanced'}]);
+  const secondBoard=await rpc('read_board',[secondInvite.token]);
+  assert.equal(secondBoard.payload.open.length,1);
+  assert.deepEqual(secondBoard.payload.players.map(p=>p.id),[stranger]);
+  await as(guest);
+  await rpc('guest_action',[firstInvite.token,'leave',{}]);
+  assert.equal((await rpc('read_board',[firstInvite.token])).payload.open.length,15);
+  await as(org);
+  const saved=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const overLimit=structuredClone(saved.payload);
+  overLimit.open.find(e=>e.playerIds.includes(stranger)).courtId=first;
+  overLimit.open.push({id:crypto.randomUUID(),courtId:first,playerIds:[guest],name:'QR player',
+    arrived:100,status:'waiting',readyIds:[],streak:0});
+  await assert.rejects(rpc('commit_club',[session.club_id,saved.version,overLimit,'cap-check']),/limit is 16/);
+});
+await check('court capacity counts active match players once and stays independent per play mode',async()=>{
+  let state=emptyState();
+  for(let i=1;i<=4;i++){
+    state=dispatch(state,'register-and-join',{name:`On court ${i}`,skill:'Advanced',mode:'open'});
+  }
+  const first=state.courts[0].id;
+  state=dispatch(state,'call-next',{courtId:first});
+  for(let i=1;i<=12;i++){
+    const id=crypto.randomUUID();
+    state.players.push({id,name:`Waiting ${i}`,skill:'Intermediate'});
+    state.open.push({id:crypto.randomUUID(),courtId:first,playerIds:[id],name:`Waiting ${i}`,
+      arrived:i,status:'waiting',readyIds:[],streak:0});
+  }
+  // Two players appear in both the waiting/called state and current match.
+  for(const entry of state.open.slice(0,2))entry.courtId=first;
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const open=await rpc('create_court_invite',[session.club_id,first,'open',12]);
+  const mixer=await rpc('create_court_invite',[session.club_id,first,'mixer',12]);
+  await as(guest);
+  await rpc('accept_invite',[open.token]);
+  await rpc('accept_invite',[mixer.token]);
+  const checkIn={name:'QR player',skill:'Intermediate'};
+  await assert.rejects(rpc('guest_action',[open.token,'join',checkIn]),/limit is 16/);
+  await rpc('guest_action',[mixer.token,'join',checkIn]);
+  const board=await rpc('read_board',[mixer.token]);
+  assert.equal(board.payload.mixer.length,1);
+  assert.equal(board.payload.matches.length,0);
+});
+await check('court invitations work in other play modes and expire when their court or event is removed',async()=>{
+  await as(org);
+  const state=dispatch(emptyState(),'new-tournament',{division:'Open doubles'});
+  const first=state.courts[0].id, last=state.courts.at(-1).id;
+  const session=await rpc('start_open_play',[state]);
+  const tournament=await rpc('create_court_invite',[session.club_id,first,'tournament',12]);
+  const mixer=await rpc('create_court_invite',[session.club_id,first,'mixer',12]);
+  const challenge=await rpc('create_court_invite',[session.club_id,first,'challenge',12]);
+  const removed=await rpc('create_court_invite',[session.club_id,last,'open',12]);
+  await as(guest);
+  for(const invite of [tournament,mixer,challenge])await rpc('accept_invite',[invite.token]);
+  assert.equal((await rpc('read_board',[tournament.token])).event_id,state.tournament.id);
+  const nameAndSkill={name:'QR player',skill:'Intermediate'};
+  await rpc('guest_action',[tournament.token,'join',{...nameAndSkill,partner:'Tournament partner'}]);
+  const tournamentBoard=await rpc('read_board',[tournament.token]);
+  assert.equal(tournamentBoard.payload.courtCheckIns[0].playerIds.length,2);
+  assert.equal(tournamentBoard.payload.tournament.entrants.length,0);
+  await rpc('guest_action',[mixer.token,'join',nameAndSkill]);
+  await rpc('guest_action',[mixer.token,'toggle-pause',{}]);
+  assert.equal((await rpc('read_board',[mixer.token])).payload.mixer[0].paused,true);
+  await assert.rejects(rpc('guest_action',[challenge.token,'join',nameAndSkill]),/both players/);
+  await rpc('guest_action',[challenge.token,'join',{...nameAndSkill,partner:'Challenge partner'}]);
+  assert.equal((await rpc('read_board',[challenge.token])).payload.challenge[0].playerIds.length,2);
+  await as(org);
+  const saved=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const changed=structuredClone(saved.payload);
+  changed.courts.pop();
+  changed.tournament.id=crypto.randomUUID();
+  changed.courtCheckIns=[];
+  await rpc('commit_club',[session.club_id,saved.version,changed,'replace-event-and-remove-court']);
+  await as(guest);
+  await assert.rejects(rpc('read_board',[tournament.token]),/expired/);
+  await assert.rejects(rpc('accept_invite',[removed.token]),/expired/);
+  await rpc('guest_action',[challenge.token,'leave',{}]);
+  assert.equal((await rpc('read_board',[challenge.token])).payload.challenge.length,0);
+  await as(org);
+  const current=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  current.payload.courts[0].status='closed';
+  await rpc('commit_club',[session.club_id,current.version,current.payload,'close-court']);
+  await assert.rejects(rpc('create_court_invite',[session.club_id,first,'challenge',12]),/open court/);
+  await as(guest);
+  await assert.rejects(rpc('guest_action',[challenge.token,'join',{...nameAndSkill,partner:'Partner'}]),/court is closed/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/006_called_open_play.sql','utf8'));
+await check('Open Play can change a called lineup online while preserving court QR readiness and independent queues',async()=>{
+  let state=emptyState();
+  const [courtId,otherCourtId]=state.courts.map(court=>court.id);
+  for(const [name,scope] of [['Waiting visitor',courtId],['Paused visitor',courtId],['Other court visitor',otherCourtId],['Unassigned visitor',null]]){
+    state=dispatch(state,'register-and-join',{name,courtId:scope,skill:'Intermediate',mode:'open'});
+  }
+  const waiting=state.open[0], paused=state.open[1];
+  state=dispatch(state,'queue-action',{mode:'open',id:paused.id,action:'pause'});
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const invite=await rpc('create_court_invite',[session.club_id,courtId,'open',12]);
+  const read=async()=>(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const save=(snapshot,next,action)=>rpc('commit_club',[session.club_id,snapshot.version,next,action]);
+
+  for(const [id,name,partner] of [[guest,'Ari','Bea'],[stranger,'Cora','Dani']]){
+    await as(id);
+    await rpc('accept_invite',[invite.token]);
+    await rpc('guest_action',[invite.token,'join',{name,partner,skill:'Intermediate'}]);
+  }
+  await as(org);
+  let snapshot=await read();
+  const entries=[guest,stranger].map(id=>snapshot.payload.open.find(entry=>entry.playerIds.includes(id)));
+  snapshot=await save(snapshot,dispatch(snapshot.payload,'call-selected',{
+    courtId,entryIds:entries.map(entry=>entry.id)
+  }),'call-selected');
+  const matchId=snapshot.payload.courts[0].matchId;
+  const sides=[[guest,entries[1].playerIds[1]],[stranger,entries[0].playerIds[1]]];
+  snapshot=await save(snapshot,dispatch(snapshot.payload,'edit-open-lineup',{matchId,sides,serving:1}),'edit-open-lineup');
+  assert.deepEqual(snapshot.payload.matches.find(match=>match.id===matchId).sides.map(side=>side.playerIds),sides);
+  assert.deepEqual(snapshot.payload.open.filter(entry=>entry.status==='called').map(entry=>entry.id),entries.map(entry=>entry.id));
+
+  await as(guest);
+  await rpc('guest_action',[invite.token,'ready',{}]);
+  const board=await rpc('read_board',[invite.token]);
+  assert.deepEqual(board.payload.matches[0].sides.map(side=>side.playerIds),sides);
+  assert.equal(board.payload.matches[0].scoring,null);
+  assert.equal(board.payload.matches[0].firstServingSide,1);
+  assert.deepEqual(board.payload.open.find(entry=>entry.playerIds.includes(guest)).readyIds.sort(),entries[0].playerIds.slice().sort());
+  assert.deepEqual(board.payload.open.find(entry=>entry.playerIds.includes(stranger)).readyIds,[]);
+  await as(viewer);
+  await rpc('accept_invite',[invite.token]);
+  await rpc('guest_action',[invite.token,'join',{name:'New arrival',skill:'Intermediate'}]);
+
+  await as(org);
+  const clear={courtId,entryIds:[waiting.id,paused.id]};
+  await assert.rejects(save(snapshot,dispatch(snapshot.payload,'clear-open-queue',clear),'clear-open-queue'),/STALE/);
+  snapshot=await read();
+  snapshot=await save(snapshot,dispatch(snapshot.payload,'clear-open-queue',clear),'clear-open-queue');
+  assert.deepEqual(snapshot.payload.open.filter(entry=>entry.courtId===courtId).map(entry=>entry.status),['called','called','waiting']);
+  assert(snapshot.payload.open.some(entry=>entry.name==='New arrival'));
+  assert.deepEqual(snapshot.payload.open.filter(entry=>entry.courtId!==courtId).map(entry=>entry.name),['Other court visitor','Unassigned visitor']);
+  assert(snapshot.payload.players.some(player=>player.name==='Waiting visitor'));
+
+  snapshot=await save(snapshot,dispatch(snapshot.payload,'start-score',{matchId}),'start-score');
+  const started=snapshot.payload.matches.find(match=>match.id===matchId);
+  assert.equal(started.status,'playing');
+  assert.equal(started.scoring.serving,1);
+  assert.deepEqual(started.sides.map(side=>side.playerIds),sides);
+  await as(guest);
+  const live=await rpc('read_board',[invite.token]);
+  assert.deepEqual(live.payload.matches[0].scoring.points,[0,0]);
+  assert(!Object.hasOwn(live.payload.matches[0].scoring,'history'));
+});
+
+await as(org);
+let retiredState=dispatch(emptyState(),'new-tournament',{division:'Open doubles'});
+for(let i=0;i<12;i++){
+  retiredState=dispatch(retiredState,'add-player',{name:'Player '+i,skill:'Intermediate'});
+}
+const openCourtId=retiredState.courts[2].id;
+for(const player of retiredState.players.slice(8)){
+  retiredState=dispatch(retiredState,'join',{mode:'open',courtId:openCourtId,playerIds:[player.id]});
+}
+retiredState=dispatch(retiredState,'call-next',{courtId:openCourtId,scopeOnly:true});
+const [mixerCourt,challengeCourt,openCourt]=retiredState.courts;
+const openMatch=retiredState.matches[0];
+const sidesFor=(start)=>[0,2].map(offset=>{
+  const players=retiredState.players.slice(start+offset,start+offset+2);
+  return {id:crypto.randomUUID(),name:players.map(player=>player.name).join(' & '),playerIds:players.map(player=>player.id)};
+});
+const makeLegacyMatch=(mode,court,start)=>{
+  const id=crypto.randomUUID();
+  Object.assign(court,{matchId:id,status:'playing'});
+  return {id,mode,courtId:court.id,sides:sidesFor(start),status:'playing',scoring:null,result:null};
+};
+const activeMixer=makeLegacyMatch('mixer',mixerCourt,0);
+const activeChallenge=makeLegacyMatch('challenge',challengeCourt,4);
+const completedMixer={...activeMixer,id:crypto.randomUUID(),courtId:null,playedCourtId:mixerCourt.id,
+  status:'final',result:[11,0],winner:activeMixer.sides[0].id};
+retiredState.matches=[completedMixer,activeMixer,activeChallenge,openMatch];
+retiredState.mixer=retiredState.players.slice(0,4).map(player=>({playerId:player.id,courtId:mixerCourt.id,paused:false,lastSat:0}));
+retiredState.challenge=activeChallenge.sides.map(side=>({...side,courtId:challengeCourt.id,arrived:0,status:'playing',readyIds:[],streak:0}));
+const retiringSession=await rpc('start_open_play',[retiredState]);
+const legacyInvites=await Promise.all([
+  rpc('create_court_invite',[retiringSession.club_id,mixerCourt.id,'mixer',12]),
+  rpc('create_court_invite',[retiringSession.club_id,challengeCourt.id,'challenge',12])
+]);
+const remainingInvites=await Promise.all([
+  rpc('create_court_invite',[retiringSession.club_id,openCourt.id,'open',12]),
+  rpc('create_court_invite',[retiringSession.club_id,mixerCourt.id,'tournament',12])
+]);
+await as(stranger);
+for(const invite of legacyInvites)await rpc('accept_invite',[invite.token]);
+const canReadRevision=async()=>Boolean((await db.query('select 1 from public.club_revisions where club_id=$1',[retiringSession.club_id])).rows.length);
+assert(await canReadRevision());
+
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/007_retire_extra_modes.sql','utf8'));
+await check('retiring extra modes frees courts, preserves completed results, and blocks old queue requests',async()=>{
+  await assert.rejects(db.query("update public.club_invites set revoked=false where club_id=$1 and play_mode='mixer'",[retiringSession.club_id]),/retired/);
+  await as(stranger);
+  for(const invite of legacyInvites){
+    await assert.rejects(rpc('accept_invite',[invite.token]),/expired or been revoked/);
+    await assert.rejects(rpc('read_board',[invite.token]),/expired or been revoked/);
+    await assert.rejects(rpc('guest_action',[invite.token,'join',{name:'Former guest',skill:'Intermediate'}]),/expired or been revoked/);
+  }
+  assert.equal(await canReadRevision(),false);
+  await as(org);
+  const {payload,version}=(await db.query('select payload,version from public.club_state where club_id=$1',[retiringSession.club_id])).rows[0];
+  assert.equal(Number(version),retiringSession.version+1);
+  assert.deepEqual(payload.mixer,[]);
+  assert.deepEqual(payload.challenge,[]);
+  assert.deepEqual(payload.matches[0],completedMixer);
+  assert.deepEqual(payload.matches.slice(1,3),[activeMixer,activeChallenge].map(match=>({...match,courtId:null,status:'cancelled'})));
+  assert.deepEqual(payload.courts.slice(0,2),[mixerCourt,challengeCourt].map(court=>({...court,matchId:null,status:'available'})));
+  assert.deepEqual(payload.matches.at(-1),openMatch);
+  assert.deepEqual(payload.open,retiredState.open);
+  assert.deepEqual(payload.players,retiredState.players);
+  assert.deepEqual(payload.tournament,retiredState.tournament);
+  const retiredWrites=structuredClone(payload);
+  retiredWrites.mixer=[...retiredState.mixer];
+  await assert.rejects(rpc('commit_club',[retiringSession.club_id,version,retiredWrites,'old-client']),/retired/);
+  const retiredMatchWrites=structuredClone(payload);
+  retiredMatchWrites.matches[1]=activeMixer;
+  retiredMatchWrites.courts[0]={...mixerCourt};
+  await assert.rejects(rpc('commit_club',[retiringSession.club_id,version,retiredMatchWrites,'old-client']),/retired/);
+  for(const invite of legacyInvites){
+    await assert.rejects(rpc('create_court_invite',[retiringSession.club_id,invite.court_id,invite.play_mode,12]),/retired/);
+  }
+  await as(guest);
+  for(const invite of remainingInvites)await rpc('accept_invite',[invite.token]);
+  assert(await canReadRevision());
+  const openBoard=await rpc('read_board',[remainingInvites[0].token]);
+  assert.equal(openBoard.payload.matches[0].id,openMatch.id);
+  await rpc('guest_action',[remainingInvites[1].token,'join',{name:'Tournament guest',skill:'Intermediate'}]);
+  const tournamentBoard=await rpc('read_board',[remainingInvites[1].token]);
+  assert.equal(tournamentBoard.payload.courts[0].status,'available');
+  assert.equal(tournamentBoard.payload.courtCheckIns.length,1);
 });
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

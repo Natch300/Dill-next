@@ -1,76 +1,433 @@
-import{PlatformStore}from'./platform-store.js';
-import{sources,interests,roleNames,memberRole}from'./platform-domain.js';
-import{escapeHTML as e,icon,button as btn,picker,field,stepper,initials,setupComponents}from'./components.js';
-const store=new PlatformStore(),main=document.querySelector('#main'),sheet=document.querySelector('#sheet');
-let route=location.hash.slice(1)||'home',logo='',invitedClub=null,notice='',lastFocus=null;
-const params=new URLSearchParams(location.search),token=params.get('membership');
-const profile=()=>store.db.profiles.find(p=>p.id===store.user?.id);
-const userName=id=>store.db.profiles.find(p=>p.id===id)?.display_name||'Player';
-const currentRole=id=>memberRole(store.db,id,store.user?.id);
-const clubLogo=(c,large=false)=>c.logo?`<img class="club-logo ${large?'large':''}" src="${e(c.logo)}" alt="${e(c.name)} logo">`:`<span class="club-logo ${large?'large':''}">${initials(c.name)}</span>`;
-function nav(path){location.hash=path;}
-function toast(text){document.querySelector('#toast').textContent=text;document.querySelector('#toast').className='show';setTimeout(()=>document.querySelector('#toast').className='',5000);}
-function header(){
-  document.querySelector('#portal-header').innerHTML=`<a class="brand" href="#home"><span class="brand-mark">${icon('court')}</span><span>Dill Next<small>MORE THAN A GAME.</small></span></a><nav aria-label="Website navigation"><a href="#story">Our story</a><a href="#how">How it works</a>${store.user?`<a href="#dashboard">My dashboard</a>${btn('Sign out','logout','','quiet')}`:`<a href="#signin">Sign in</a><a class="btn primary" href="#onboarding">Get started ${icon('ball')}</a>`}</nav>`;
-  document.querySelector('#portal-footer').innerHTML=`<div><a class="brand" href="#home">Dill Next</a><p>A place to play. A community to stay.</p></div><div><a href="#story">Our story</a><a href="#how">How it works</a><a href="club.html?explore=1">Explore the clubhouse</a><a href="${store.live?'?live=0':'?live=1'}">${store.live?'Use this browser':'Sign in across devices'}</a></div><small>Your people. Your paddle. Your place.</small>`;
+﻿import {escapeHTML as escape, icon, field, setupComponents, brandMark} from './components.js';
+import {EventHistory, HISTORY_DRAFT} from './event-history.js';
+import {smoothLandingScroll, startLandingMotion, stopLandingMotion} from './landing-motion.js';
+
+const main = document.querySelector('#main');
+const header = document.querySelector('#portal-header');
+const footer = document.querySelector('#portal-footer');
+let historyStore, notice = '', renderId = 0;
+
+function playUrl() {
+  const saved = localStorage.getItem('dill-next-active-play') || '';
+  return /^club\.html\?session=[a-f0-9-]{36}&live=1#open\/queue$/.test(saved) ? saved : 'club.html?play=1#open/queue';
 }
-function landing(){return `<section class="public-hero"><div class="hero-copy"><span class="eyebrow">YOUR PEOPLE. YOUR PADDLE. YOUR PLACE.</span><h1>Good games.<br>Better <span>company.</span></h1><p>From your first open play to running a club of your own, Dill Next brings your pickleball community together.</p><div class="hero-actions"><a href="#onboarding" class="btn primary">Get started ${icon('ball')}</a><a href="#how" class="btn outline-light">See how it works</a></div><div class="hero-footnote">${icon('check')}Start as a player. Grow into a club owner.</div></div><div class="hero-court" aria-label="Illustration of a pickleball court with a ready doubles pair"><div class="hero-court-label"><span>THE COURTS ARE OPEN</span>${icon('ball')}</div><div class="court-art"><div class="court-outline"><div class="kitchen"></div><div class="court-net"></div><span class="court-ball"></span><div class="paddle one"></div><div class="paddle two"></div></div></div><div class="floating-match"><span class="live-label">A LITTLE LESS WAITING.</span><strong>A lot more playing.</strong><div><span class="avatar tone-0">YOU</span><span class="avatar tone-2">+1</span><p>You and your partner.<br><b>Always on the same side.</b></p></div></div><span class="court-art-caption">MEET YOU AT THE KITCHEN.</span></div></section><section class="values-strip"><span>${icon('people')} Find your community</span><span>${icon('court')} Keep your place in line</span><span>${icon('trophy')} Make every match count</span></section><section class="story-section" id="story"><div><span class="eyebrow">THE IDEA BEHIND Dill Next</span><h2>Built for the moments<br>between the rallies.</h2></div><div><p>Pickleball starts with a paddle. A club starts with people. But keeping track of who’s next, who’s partnering up, and which court is free can take the fun out of organizing.</p><p>Dill Next is built around a simple idea: spend less time managing the line and more time sharing the game. One home for your players, your courts, and the matches that bring you back.</p><span class="story-signature">Less clipboard. More court time.</span></div></section><section class="journey-section" id="how"><div class="section-heading"><span class="eyebrow">YOUR WAY INTO THE GAME</span><h2>There’s a place for every player.</h2><p>Join for the day, become part of a club, or build one around your community.</p></div><div class="journey-grid"><article><span class="journey-icon">${icon('qr')}</span><h3>Just here to play?</h3><p>Scan a club’s Open Play QR, enter your name and level, and join the stack. Bring your partner. No regular account needed.</p><span class="journey-note">Day visitor · Session access</span></article><article><span class="journey-icon">${icon('people')}</span><h3>Find your home court.</h3><p>Create a player account. Open a club’s membership invitation and send a request. The owner reviews it before you become a member.</p><span class="journey-note">Player account · Approved membership</span></article><article class="featured"><span class="journey-icon">${icon('trophy')}</span><h3>Make it your club.</h3><p>Get your Club Owner Pass. Add your club’s name, logo, and courts, then welcome members and run the games your way.</p><a href="#pass" class="btn primary">Explore the owner pass</a></article></div></section><section class="play-story"><div class="mini-scoreboard"><div>YOUR CLUB. YOUR CALL.</div><strong>0 <span>–</span> 0 <span>–</span> 2</strong><p>New game. Same good company.</p></div><div><span class="eyebrow">FROM CASUAL RALLIES TO FINALS</span><h2>Four ways to keep<br>the game going.</h2><p>Organize Open Play without splitting partners. Rotate the Social Mixer. Defend a Challenge Court. Run a tournament from pool play to the final.</p><a href="club.html?explore=1" class="btn secondary">Explore the clubhouse</a></div></section><section class="faq-section"><h2>A few things before we play.</h2><div>${[['Do I have to create an account to play for a day?','No. Ask the club for its Open Play link or QR. You enter your name, skill level, and optional partner, then wait for your court call.'],['Does an invitation automatically make me a member?','No. You sign in as a player and request membership. The club owner approves or declines your request, including any membership fees arranged directly with the club.'],['Will the Club Owner Pass charge me?','No. Your Club Owner Pass is free to activate. No card or payment is required.'],['Can I have someone help manage my club?','Yes. The owner can promote an approved member to vice club owner. They can manage courts and games. The owner keeps control of membership approvals and administrator appointments.']].map(([q,a])=>`<details><summary>${q}</summary><p>${a}</p></details>`).join('')}</div></section><section class="closing-cta"><span class="eyebrow">YOUR NEXT GREAT GAME STARTS HERE</span><h2>Come for the game.<br>Stay for the people.</h2><a class="btn primary" href="#onboarding">Find my club ${icon('ball')}</a></section>`;}
-function onboarding(){const draft=JSON.parse(sessionStorage.getItem('jn-onboarding')||'{}');return `<section class="onboarding-layout"><div class="onboarding-story"><span class="eyebrow">BEFORE WE HIT THE COURT</span><h1>Let’s get<br>to know you.</h1><p>A few quick questions help us welcome you. Your answers won’t limit which clubs or games you can join.</p><div class="step-track"><span class="current">1 · A quick introduction</span><span>2 · Your player account</span><span>3 · Find your club</span></div>${token?'<div class="callout">Your club invitation is saved. You’ll return to it after signing in.</div>':''}</div><form id="onboarding-form" class="panel onboarding-form"><h2>A good first serve.</h2>${picker('source','Where did you hear about Dill Next?',sources,draft.source||sources[0])}${picker('level','How would you describe your play?', ['New to pickleball','Beginner','Intermediate','Advanced'],draft.level||'Beginner')}${picker('interest','What brings you here?',interests,draft.interest||interests[0])}${field('source_detail','Anything you’d like to share? (optional)','text',draft.source_detail||'','maxlength="200" placeholder="A friend, a local club, or just curious…"')}<p class="form-error" role="alert"></p><button type="submit" class="btn primary full">Continue to my account</button><a href="#signin" class="subtle-link">Already have an account? Sign in</a></form></section>`;}
-function authView(signup){if(signup&&!sessionStorage.getItem('jn-onboarding')){queueMicrotask(()=>nav('onboarding'));return'';}return `<section class="auth-layout"><div><span class="eyebrow">${signup?'YOUR PLAYER ACCOUNT':'WELCOME BACK'}</span><h1>${signup?'One account.<br>Your whole community.':'Your court<br>is calling.'}</h1><p>${signup?'Start as a player. Join clubs by invitation, wait for owner approval, or try owning a club yourself.':'Sign in to see your clubs, membership requests, and the games ahead.'}</p><div class="account-note">${icon('people')}Club ownership is optional. Everyone starts as a player.</div></div><form id="auth-form" class="panel"><div class="segmented"><a class="btn ${signup?'selected':''}" href="#signup">Create account</a><a class="btn ${!signup?'selected':''}" href="#signin">Sign in</a></div>${signup?field('name','Player name','text','','required maxlength="60" autocomplete="nickname"'):''}${field('email','Email','email','','required autocomplete="email"')}${store.live?field('password','Password','password','','required minlength="8" autocomplete="'+(signup?'new-password':'current-password')+'"'):''}<input type="hidden" name="signup" value="${signup}"><p class="form-error" role="alert"></p><button type="submit" class="btn primary full">${signup?'Create player account':'Sign in'}</button><p class="muted auth-help">${store.live?'Your account keeps your clubs and membership requests together.':'Your player profile is saved in this browser.'}</p>${signup?'<a href="#onboarding" class="subtle-link">Back to introduction</a>':''}</form></section>`;}
-function dashboard(){
-  const owned=store.db.clubs.filter(c=>currentRole(c.id)),pending=store.db.requests.filter(r=>r.user_id===store.user.id&&!currentRole(r.club_id)&&['pending','rejected'].includes(r.status));
-  return `<section class="portal-page-title"><div><span class="eyebrow">YOUR PLAYER HOME</span><h1>Hey, ${e(profile()?.display_name||'player')}<span class="heading-dot">.</span></h1><p>Your clubs, your people, your next game.</p></div><a href="#pass" class="btn primary">${icon('plus')} Start a club</a></section>${token?`<div class="invitation-banner">${icon('qr')}You have a club invitation waiting.<a class="btn secondary" href="#invitation">View invitation</a></div>`:''}<div class="dashboard-grid"><section><div class="section-title"><h2>My clubs</h2><span class="count">${owned.length}</span></div><div class="my-clubs">${owned.map(c=>`<article class="club-tile">${clubLogo(c)}<span class="badge">${roleNames[currentRole(c.id)]}</span><h2>${e(c.name)}</h2><p>${e(c.tagline||'Your community on court.')}</p><div class="club-tile-actions"><a href="${store.clubUrl(c.id)}" class="btn primary">${['owner','vice'].includes(currentRole(c.id))?'Open clubhouse':'View courts & play'}</a><a href="#manage/${c.id}" class="btn quiet">${['owner','vice'].includes(currentRole(c.id))?'Club & members':'Membership'}</a></div></article>`).join('')||`<div class="panel first-club"><span class="journey-icon">${icon('court')}</span><h2>Your home court is out there.</h2><p>Ask a club owner for a membership QR or invite link. Send a request, then wait for their approval.</p>${btn('I have an invitation link','paste-invite','','secondary')}</div>`}</div>${pending.length?`<section class="panel request-list"><h2>My membership requests</h2>${pending.map(r=>`<div class="member-row"><div><strong>${e(store.db.clubs.find(c=>c.id===r.club_id)?.name||'Club')}</strong><small>${r.status==='pending'?'Waiting for the owner’s review. No club access yet.':'The owner declined this request. Contact the club for details.'}</small></div><span class="badge">${r.status==='pending'?'Pending approval':'Declined'}</span></div>`).join('')}</section>`:''}</section><aside><div class="owner-promo"><span class="eyebrow">BRING YOUR COMMUNITY TOGETHER</span>${icon('trophy')}<h2>Your club.<br>Your way.</h2><p>Name it. Brand it. Welcome your members. Manage every court and match.</p><a class="btn primary full" href="#pass">Get a Club Owner Pass</a><small>One pass. Your own club.</small></div><div class="panel player-profile"><h3>My player card</h3><div class="avatar">${initials(profile()?.display_name||'Player')}</div><strong>${e(profile()?.display_name||'Player')}</strong><p>${e(profile()?.onboarding?.level||'Player')}</p><span class="badge">Player account</span></div></aside></div>`;
+
+const sessionLink = route => escape(playUrl().split('#')[0] + '#' + route);
+const arrow = '<span class="action-arrow" aria-hidden="true">&#8599;</span>';
+const startLink = (label = 'Start Open Play', style = 'primary') =>
+  `<a class="btn ${style} launch-link" href="${escape(playUrl())}">${label} ${arrow}</a>`;
+
+const playModes = [
+  { name: 'Open Play', route: 'open/queue', icon: 'court', description: 'Check players in and call the next court.' },
+  { name: 'Tournament', route: 'tournament/matches', icon: 'trophy', description: 'Run pools, brackets, and match scoring.' }
+];
+
+function brand() {
+  return `<a class="brand" href="#home" aria-label="Dill Next home">${brandMark()}<span class="dill-wordmark">Dill Next</span></a>`;
 }
-function passView(){const unused=store.db.passes.find(p=>p.user_id===store.user?.id&&!p.club_id);return `<section class="pass-layout"><div><span class="eyebrow">THE CLUB OWNER PASS</span><h1>A home court.<br>With your name on it.</h1><p>Turn a group of players into a club. This pass unlocks the setup for one club, with your name, logo, tagline, members, and 1–8 courts.</p><ul class="benefit-list"><li>${icon('check')}Your own club identity and member roster</li><li>${icon('check')}Membership invites with owner approval</li><li>${icon('check')}Separate QR check-in for day visitors</li><li>${icon('check')}Open Play, tournaments, mixer & challenge</li><li>${icon('check')}A vice owner to help run the courts</li></ul></div><section class="pass-card"><div class="pass-emblem">${icon('trophy')}</div><span class="eyebrow">BUILD YOUR COMMUNITY</span><h2>Club Owner Pass</h2><div class="pass-price">₱0 <span>free activation</span></div><p>No card required. No subscription.</p><div class="pass-details"><span>Unlocks</span><strong>One club</strong><span>Who can get it</span><strong>Any player account</strong><span>Member fees</span><strong>Handled by your club</strong></div>${unused?`<div class="callout">Your pass is ready. Finish setting up your club.</div><a class="btn primary full" href="#create-club/${unused.id}">Set up my club</a>`:btn(store.user?'Get your pass':'Get started to unlock a club',store.user?'buy-pass':'begin','','primary full')}<small>Club membership fees, if any, are arranged directly with each club.</small></section></section>`;}
-function createClub(passId){const pass=store.db.passes.find(p=>p.id===passId&&p.user_id===store.user.id&&!p.club_id);if(!pass)return `<section class="portal-empty"><h1>Your club needs a pass.</h1><p>This pass has already been used or is unavailable.</p><a href="#pass" class="btn primary">View owner pass</a></section>`;return `<section class="setup-layout"><div><span class="eyebrow">PASS ACQUIRED · LET’S MAKE IT YOURS</span><h1>Every club<br>starts with a name.</h1><p>Set up your club identity and courts. You’ll become its owner and can invite members once it’s ready.</p><div class="club-preview" id="club-preview"><span class="club-logo large">${icon('court')}</span><h2>Your club name</h2><p>Your tagline goes here</p><span class="badge">Club owner</span></div></div><form id="club-form" class="panel"><input type="hidden" name="pass_id" value="${passId}">${field('name','Club name','text','','required maxlength="60" placeholder="e.g. Riverside Pickleball Club"')}${field('tagline','Tagline','text','','maxlength="100" placeholder="Your people. Your home court."')}<div class="field"><label for="club-logo-file">Club logo (optional)</label><input id="club-logo-file" name="logo_file" type="file" accept="image/png,image/jpeg,image/webp"><small>PNG, JPEG or WebP. We resize your image for the club badge.</small>${btn('Remove logo','remove-logo','','quiet small')}</div>${stepper('courts','How many courts do you have?',3,1,8)}<p class="muted">You can manage courts later. Membership requests always need your approval.</p><p class="form-error" role="alert"></p><button class="btn primary full" type="submit">Create my club</button></form></section>`;}
-function manageView(id){const c=store.db.clubs.find(c=>c.id===id),role=currentRole(id);if(!c||!role)return `<section class="portal-empty"><h1>Membership required.</h1><p>You need an approved membership to open this club.</p><a href="#dashboard" class="btn primary">My dashboard</a></section>`;
-  const members=store.db.members.filter(m=>m.club_id===id),requests=store.db.requests.filter(r=>r.club_id===id&&r.status==='pending'),owner=role==='owner';
-  return `<a class="subtle-link back-link" href="#dashboard">My dashboard / ${e(c.name)}</a><section class="club-management-head">${clubLogo(c,true)}<div><span class="eyebrow">${roleNames[role]}</span><h1>${e(c.name)}</h1><p>${e(c.tagline||'Welcome to your club.')}</p></div><a class="btn primary" href="${store.clubUrl(id)}">${['owner','vice'].includes(role)?'Manage courts & games':'View courts & play'}</a></section><div class="management-grid"><section>${owner?`<div class="panel"><div class="section-title"><h2>Membership requests <span class="count">${requests.length}</span></h2></div><p class="muted">Check any real-world membership arrangements before approving. Membership fees are arranged directly with the club.</p>${requests.map(r=>`<div class="member-row"><span class="avatar">${initials(userName(r.user_id))}</span><div><strong>${e(userName(r.user_id))}</strong><small>${e(r.note||'Would like to join your club.')}</small></div><div class="member-actions">${btn('Approve','review',`data-club="${id}" data-id="${r.id}" data-decision="accepted"`,'primary')}${btn('Decline','review',`data-club="${id}" data-id="${r.id}" data-decision="rejected"`,'quiet')}</div></div>`).join('')||'<div class="small-empty">No pending requests. Share a membership invitation to welcome your first players.</div>'}</div>`:''}<div class="panel member-roster"><div class="section-title"><h2>Club members <span class="count">${members.length}</span></h2>${['owner','vice'].includes(role)?btn(icon('qr')+' Invite members','member-invite',`data-id="${id}"`,'secondary'):''}</div>${members.map(m=>`<div class="member-row"><span class="avatar">${initials(userName(m.user_id))}</span><div><strong>${e(userName(m.user_id))}${m.user_id===store.user.id?' <small>(you)</small>':''}</strong><small>${roleNames[m.role]}</small></div>${owner&&m.user_id!==store.user.id?`<div class="member-actions">${btn(m.role==='vice'?'Make member':'Make vice owner','member-role',`data-club="${id}" data-id="${m.user_id}" data-role="${m.role==='vice'?'member':'vice'}"`,'small')}${btn('Remove','member-role',`data-club="${id}" data-id="${m.user_id}" data-role="remove"`,'quiet small')}</div>`:m.role==='owner'?'<span class="badge">Owner</span>':''}</div>`).join('')}</div></section><aside><div class="panel"><h2>Two doors into your club.</h2><div class="invite-type"><span>${icon('people')} Membership invitation</span><p>Player account → membership request → your approval. Use for people joining the club.</p></div><div class="invite-type"><span>${icon('qr')} Open Play check-in</span><p>No regular account. A visitor enters their name, level, and optional partner for this session only.</p></div>${['owner','vice'].includes(role)?`<a href="${store.clubUrl(id)}" class="btn primary full">Open clubhouse for day-play QR</a>`:''}</div><div class="panel"><h3>Who can do what?</h3><p><b>Owner:</b> approves members, appoints vice owners, and manages the whole club.</p><p><b>Vice owner:</b> helps manage courts, queues, matches, and invitations.</p><p><b>Member:</b> sees club games and checks into Open Play.</p><p><b>Visitor:</b> joins a session with a day-play invitation.</p></div>${owner?btn('Revoke membership invitations','revoke-members',`data-id="${id}"`,'quiet full'):''}</aside></div>`;}
-function invitationView(){if(!token)return `<section class="portal-empty"><h1>Bring an invitation.</h1><p>Ask your club owner for their membership QR or invitation link.</p>${btn('Paste invitation link','paste-invite','','primary')}</section>`;if(!invitedClub)return `<section class="portal-empty"><h1>Checking your invitation…</h1></section>`;const c=invitedClub,request=store.db.requests.find(r=>r.club_id===c.id&&r.user_id===store.user?.id),role=currentRole(c.id);return `<section class="invite-page"><div class="invite-card panel">${clubLogo(c,true)}<span class="eyebrow">YOU’RE INVITED TO REQUEST MEMBERSHIP</span><h1>${e(c.name)}</h1><p>${e(c.tagline||'Your next community is waiting.')}</p>${role?`<div class="callout">You’re already an approved ${roleNames[role].toLowerCase()}.</div><a href="${store.clubUrl(c.id)}" class="btn primary full">Open club</a>`:request?.status==='pending'?'<div class="pending-state">'+icon('clock')+'<h2>Your request is with the owner.</h2><p>You haven’t joined yet. The club will appear on your player home after approval.</p><a href="#dashboard" class="btn secondary">My dashboard</a></div>':!store.user?`<div class="callout">Create or sign in to your player account first. Joining is only complete after the owner approves.</div><a class="btn primary full" href="#onboarding">Get started</a><a class="subtle-link" href="#signin">Already a player? Sign in</a>`:`<form id="request-form">${request?.status==='rejected'?'<p class="callout">Your previous request was declined. Contact the club before requesting again.</p>':''}${field('note','Note to the owner (optional)','text','','maxlength="200" placeholder="Introduce yourself or mention your membership arrangement"')}<p class="muted">Any membership fee is arranged directly with the club. This site does not verify payments.</p><p class="form-error" role="alert"></p><button class="btn primary full" type="submit">Request to join</button></form>`}</div></section>`;}
-function render(){header();route=location.hash.slice(1)|| (token?'invitation':'home');const[path,id]=route.split('/');
-  if(['dashboard','create-club','manage'].includes(path)&&!store.user){nav('signin');return;}
-  main.className='portal-main';
-  main.innerHTML=path==='onboarding'?onboarding():path==='signin'||path==='signup'?authView(path==='signup'):path==='dashboard'?dashboard():path==='pass'?passView():path==='create-club'?createClub(id):path==='manage'?manageView(id):path==='invitation'?invitationView():landing();
-  if(['story','how'].includes(path))requestAnimationFrame(()=>document.getElementById(path)?.scrollIntoView({behavior:'smooth'}));
-  if(notice){toast(notice);notice='';}
+
+function modeTiles() {
+  return playModes.map(mode => `
+    <a class="mode-tile" href="${sessionLink(mode.route)}">
+      <span class="mode-icon">${icon(mode.icon)}</span>
+      <span><strong>${mode.name}</strong><small>${mode.description}</small></span>
+      ${arrow}
+    </a>`).join('');
 }
-function openSheet(title,content){lastFocus=document.activeElement;document.querySelector('#sheet-content').innerHTML=`<div class="sheet-handle"></div><div class="sheet-head"><h2 id="sheet-title">${title}</h2>${btn(icon('close'),'close','aria-label="Close dialog"','icon-btn quiet')}</div><div class="sheet-form">${content}<p class="form-error" role="alert"></p></div>`;if(!sheet.open)sheet.showModal();document.body.classList.add('modal-open');}
-function close(){sheet.close();document.body.classList.remove('modal-open');lastFocus?.focus();}
-function error(err){const el=sheet.open?sheet.querySelector('.form-error'):main.querySelector('.form-error');if(el){el.textContent=err.message;el.tabIndex=-1;el.focus();}else toast(err.message);}
-async function showInvite(id){const result=await store.act('membership-invite',{club_id:id}),inv=result.invite;const url=new URL(location.origin+location.pathname);url.searchParams.set('live',store.live?'1':'0');url.searchParams.set('membership',inv.token);url.hash='invitation';const{toDataURL}=await import('../vendor/qrcode.js');const qr=await toDataURL(url.href,{width:280,margin:2,color:{dark:'#173f35',light:'#ffffff'}});openSheet('Invite future members',`<p>This is a <b>membership request</b> link. People must sign in and wait for the owner’s approval.</p><div class="qr-result"><img src="${qr}" width="280" height="280" alt="Membership invitation QR"><label for="member-link">Membership invitation link</label><input id="member-link" readonly value="${e(url.href)}">${btn('Copy invitation link','copy','','secondary')}<small>Expires in 7 days. ${store.live?'': 'This link works in another tab of this browser. Use a connected account to invite people on other devices.'}</small></div>`);}
-document.addEventListener('click',async event=>{const b=event.target.closest('[data-action]');if(!b||b.disabled)return;const a=b.dataset.action;try{
-  if(a==='close'){close();return;}if(a==='begin'){nav('onboarding');return;}if(a==='logout'){await store.logout();nav('home');return;}
-  if(a==='buy-pass'){openSheet('Activate your Club Owner Pass',`<span class="pass-confirm-icon">${icon('trophy')}</span><h3>One club. All your people.</h3><p>Activate one Club Owner Pass to create your club. No real money is charged and no card is needed.</p><form id="purchase-form"><label class="checkbox"><input type="checkbox" required>I want to activate my free Club Owner Pass.</label><button type="submit" class="btn primary full">Activate pass · ₱0</button></form>`);return;}
-  if(a==='member-invite'){b.disabled=true;await showInvite(b.dataset.id);return;}
-  if(a==='copy'){await navigator.clipboard.writeText(document.querySelector('#member-link').value);toast('Invitation copied');return;}
-  if(a==='review'){b.disabled=true;await store.act('review-request',{club_id:b.dataset.club,request_id:b.dataset.id,decision:b.dataset.decision});toast(b.dataset.decision==='accepted'?'Member approved. They can now open the club.':'Membership request declined.');return;}
-  if(a==='member-role'){const role=b.dataset.role;openSheet(role==='vice'?'Appoint a vice club owner?':role==='remove'?'Remove this member?':'Return to member role?',`<p>${e(userName(b.dataset.id))} ${role==='vice'?'will be able to manage your courts, queues, games, and invitations. They cannot approve membership requests or appoint administrators.':role==='remove'?'will lose access to this club. Game history is kept.':'will keep club membership but lose management access.'}</p><form id="role-form"><input type="hidden" name="club_id" value="${b.dataset.club}"><input type="hidden" name="user_id" value="${b.dataset.id}"><input type="hidden" name="role" value="${role}"><button class="btn primary full" type="submit">Confirm ${role==='vice'?'appointment':'change'}</button></form>`);return;}
-  if(a==='revoke-members'){openSheet('Revoke membership links?',`<p>Existing links stop accepting new membership requests. Approved members and pending requests are kept.</p><form id="revoke-form"><input type="hidden" name="club_id" value="${b.dataset.id}"><button type="submit" class="btn primary">Revoke links</button></form>`);return;}
-  if(a==='paste-invite'){openSheet('Open your invitation',`<form id="paste-form">${field('url','Membership invitation link','url','','required placeholder="Paste the link from your club owner"')}<button class="btn primary full" type="submit">Open invitation</button></form>`);return;}
-  if(a==='remove-logo'){logo='';document.querySelector('#club-logo-file').value='';updatePreview();return;}
-}catch(err){error(err);}finally{if(b.isConnected)b.disabled=false;}});
-document.addEventListener('submit',async event=>{if(!event.target.id)return;event.preventDefault();const form=event.target,data=Object.fromEntries(new FormData(form)),button=form.querySelector('[type="submit"]');if(button)button.disabled=true;try{
-  if(form.id==='onboarding-form'){sessionStorage.setItem('jn-onboarding',JSON.stringify(data));nav('signup');}
-  if(form.id==='auth-form'){const result=await store.signIn({...data,signup:data.signup==='true',onboarding:JSON.parse(sessionStorage.getItem('jn-onboarding')||'{}')});if(result.confirmation){openSheet('Check your email',`<p>A confirmation email has been sent. Confirm your address, then return here to sign in. Your membership invitation is kept in this tab.</p><a href="#signin" class="btn primary" data-action="close">Back to sign in</a>`);}else nav(token?'invitation':'dashboard');}
-  if(form.id==='purchase-form'){const result=await store.act('purchase-pass');close();notice='Your Club Owner Pass is ready.';nav('create-club/'+result.pass.id);}
-  if(form.id==='club-form'){const result=await store.act('create-club',{pass_id:data.pass_id,name:data.name,tagline:data.tagline,logo,courts:Number(data.courts)});logo='';notice='Your club is ready. Welcome, club owner.';nav('manage/'+result.club.id);}
-  if(form.id==='request-form'){await store.act('request-membership',{token,note:data.note});toast('Request sent. Wait for the owner’s approval.');}
-  if(form.id==='role-form'){await store.act('member-role',data);close();toast('Club role updated');}
-  if(form.id==='revoke-form'){await store.act('revoke-membership-invites',data);close();toast('Membership invitations revoked');}
-  if(form.id==='paste-form'){const url=new URL(data.url);if(url.origin!==location.origin||!url.searchParams.has('membership'))throw new Error('Use a Dill Next membership link from this website.');location.href=url.href;}
-}catch(err){error(err);}finally{if(button?.isConnected)button.disabled=false;}});
-async function resizeLogo(file){if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>5*1024*1024)throw new Error('Use a PNG, JPEG or WebP image up to 5 MB.');const bitmap=await createImageBitmap(file),canvas=document.createElement('canvas'),scale=Math.min(1,256/Math.max(bitmap.width,bitmap.height));canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();const data=canvas.toDataURL('image/webp',.85);if(data.length>220000)throw new Error('Please use a simpler logo image.');return data;}
-function updatePreview(){const form=document.querySelector('#club-form');if(!form)return;const name=form.elements.name.value||'Your club name',tagline=form.elements.tagline.value||'Your tagline goes here';document.querySelector('#club-preview').innerHTML=`${clubLogo({name,logo},true)}<h2>${e(name)}</h2><p>${e(tagline)}</p><span class="badge">Club owner</span>`;}
-document.addEventListener('input',event=>{if(event.target.closest('#club-form'))updatePreview();});
-document.addEventListener('change',async event=>{if(event.target.id==='club-logo-file'&&event.target.files[0])try{logo=await resizeLogo(event.target.files[0]);updatePreview();}catch(err){event.target.value='';error(err);}});
-sheet.addEventListener('cancel',()=>document.body.classList.remove('modal-open'));
-setupComponents();window.addEventListener('hashchange',()=>{window.scrollTo(0,0);render();});
-store.addEventListener('change',()=>{
-  // Background snapshots must not replace an introduction, account or club draft.
-  if(main.querySelector('#onboarding-form, #auth-form, #club-form')){header();return;}
-  const request=main.querySelector('#request-form'),note=request?.elements.note?.value;
-  render();
-  const restored=main.querySelector('#request-form');
-  if(restored&&note!==undefined)restored.elements.note.value=note;
+
+function chrome() {
+  header.innerHTML = `
+    <div class="portal-frame portal-nav">
+      ${brand()}
+      <nav aria-label="Website navigation" class="portal-nav-links">
+        <div class="play-disclosure" data-play-disclosure>
+          <button class="btn play-trigger" type="button" data-play-toggle aria-expanded="false" aria-controls="play-menu">
+            <span class="menu-desktop">Play modes ${icon('chevron')}</span>
+            <span class="menu-mobile">${icon('menu')} Menu</span>
+          </button>
+          <div class="play-menu" id="play-menu" hidden>
+            <div class="menu-modes">
+              <p class="menu-label">Choose a play mode</p>
+              <div class="menu-mode-grid">${modeTiles()}</div>
+            </div>
+            <div class="menu-tools">
+              <p class="menu-label">Organizer tools</p>
+              <a class="menu-tool" href="${sessionLink('open/pairing')}">${icon('people')} <span>Pairing board</span> ${arrow}</a>
+              <a class="menu-tool" href="${sessionLink('display')}">${icon('monitor')} <span>Court display</span> ${arrow}</a>
+              <a class="menu-tool" href="#history">${icon('clock')} <span>Event history</span> ${arrow}</a>
+              <a class="menu-tool menu-mobile" href="#how">${icon('layout')} <span>How it works</span> ${arrow}</a>
+            </div>
+          </div>
+        </div>
+        <a class="nav-text portal-guide" href="#how">How it works</a>
+        <a class="nav-text portal-history-link" href="#history">Event history</a>
+      </nav>
+      <div class="portal-start">${startLink('Open Play')}</div>
+    </div>`;
+
+  footer.innerHTML = `
+    <div class="portal-frame portal-footer-inner">
+      <div class="footer-main">
+        <div class="footer-brand">${brand()}<p>Run pickleball sessions, from player check-in to the final point.</p></div>
+        <nav aria-label="Play formats" class="footer-group"><h2>Play</h2>
+          ${playModes.map(mode => `<a href="${sessionLink(mode.route)}">${mode.name}</a>`).join('')}
+        </nav>
+        <nav aria-label="Organizer tools" class="footer-group"><h2>Organize</h2>
+          <a href="${sessionLink('open/pairing')}">Pairing board</a>
+          <a href="${sessionLink('display')}">Court display</a>
+          <a href="#history">Event history</a>
+        </nav>
+        <nav aria-label="Support" class="footer-group"><h2>Help</h2>
+          <a href="#how">How it works</a>
+          <a href="#faq">Common questions</a>
+          <a href="club.html?play=1#open/queue">Play on this device</a>
+        </nav>
+      </div>
+      <div class="footer-base">
+        <span class="footer-description">Pickleball session manager</span>
+        <nav aria-label="Support" class="footer-quick-links"><a href="#faq">Questions</a><a href="club.html?play=1#open/queue">Play on this device</a></nav>
+        <a href="#home" data-back-to-top>Back to top <span aria-hidden="true">&#8593;</span></a>
+      </div>
+    </div>`;
+}
+
+function setPlayMenu(open, restoreFocus = false) {
+  const toggle = header.querySelector('[data-play-toggle]');
+  const menu = header.querySelector('#play-menu');
+  if (!toggle || !menu) return;
+  menu.hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  if (restoreFocus) toggle.focus({preventScroll: true});
+}
+
+header.addEventListener('click', event => {
+  const toggle = event.target.closest('[data-play-toggle]');
+  if (toggle) setPlayMenu(toggle.getAttribute('aria-expanded') === 'false');
+  else if (event.target.closest('#play-menu a')) setPlayMenu(false);
 });
-try{await store.init();if(token){invitedClub=await store.previewInvite(token);if(!location.hash)location.hash='invitation';}render();}catch(err){header();main.innerHTML=`<section class="portal-empty"><h1>Let’s get you connected.</h1><p class="error">${e(err.message)}</p><p>${store.live?'Account services are unavailable. Please try again or contact the site administrator.':'This invitation is unavailable in this browser. Ask the owner for a connected invitation.'}</p><a href="./" class="btn primary">Back to website</a></section>`;}
+
+document.addEventListener('pointerdown', event => {
+  if (!event.target.closest('[data-play-disclosure]')) setPlayMenu(false);
+});
+
+header.addEventListener('focusout', event => {
+  if (event.target.closest('[data-play-disclosure]') && event.relatedTarget &&
+      !event.relatedTarget.closest('[data-play-disclosure]')) setPlayMenu(false);
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && header.querySelector('[data-play-toggle][aria-expanded="true"]')) {
+    event.preventDefault();
+    setPlayMenu(false, true);
+  }
+});
+
+const questions = [
+  ['Do I need to sign in?', 'Run Open Play, pair players, and score games without an account. Sign in when you want to save or revisit events across devices.'],
+  ['Can I play without internet?', 'You can run the downloaded project on a local server without internet. The hosted website needs internet to load.'],
+  ['How does phone check-in work?', 'Turn on phone check-in for a shared session and show the QR. Players enter their name, level, and optional partner. Shared check-in needs an internet connection.'],
+  ['Who controls teams and scores?', 'The organizer manages pairings, court assignments, and results. Players can check in, mark themselves ready, pause, or leave the queue.']
+];
+
+function productPreview() {
+  return `
+    <div class="feature-grid">
+      <article class="feature-card feature-pair" data-motion="reveal">
+        <div data-spotlight-mount aria-hidden="true"></div>
+        <div class="feature-copy"><p class="feature-label">${icon('people')} Pairing board</p>
+          <h3>Set the teams before you call the court.</h3>
+          <p>Drag players into partner slots, or tap a player and then a slot.</p>
+          <a class="feature-link" href="${sessionLink('open/pairing')}">Open pairing board ${arrow}</a>
+        </div>
+        <div class="pair-sample" aria-hidden="true">
+          <div class="sample-bar"><span>Player list</span><span>Assigned teams</span></div>
+          <div class="pair-sample-grid">
+            <div class="sample-stack"><span><i>AL</i>Alex</span><span><i>RV</i>River</span><span><i>SA</i>Sam</span></div>
+            <div class="sample-slots"><div><i>AL</i><i>RV</i> Team A</div><span>+ Drop player here</span></div>
+          </div>
+        </div>
+      </article>
+      <article class="feature-card feature-bracket" data-motion="reveal">
+        <div class="feature-copy"><p class="feature-label">${icon('trophy')} Tournament</p>
+          <h3>See who advances.</h3><p>Run pools or a knockout bracket from the first match to the final.</p>
+          <a class="feature-link" href="${sessionLink('tournament/bracket')}">Open brackets ${arrow}</a>
+        </div>
+        <div class="bracket-sample" aria-hidden="true">
+          <div><span>Semifinals</span><strong>Team A <b>15</b></strong><strong>Team B <b>11</b></strong></div>
+          <div class="sample-final"><span>Final</span><strong>Winner of SF1</strong></div>
+        </div>
+      </article>
+      <article class="feature-card feature-score" data-motion="reveal">
+        <div class="feature-copy"><p class="feature-label">${icon('play')} Live scoring</p>
+          <h3>Keep score courtside.</h3><p>Tap the rally winner and see the next serve. Save the result when the game ends.</p>
+          <a class="feature-link" href="${sessionLink('open/courts')}">View courts ${arrow}</a>
+        </div>
+        <div class="score-sample" aria-hidden="true">
+          <div><small>Team A</small><strong>08</strong></div><div><small>Team B</small><strong>06</strong></div>
+        </div>
+      </article>
+    </div>`;
+}
+
+function landing() {
+  return `
+    <section class="public-hero" aria-labelledby="hero-title">
+      <figure class="hero-visual">
+        <img class="hero-photo" src="assets/rally-hero.webp" alt="Two pickleball players mid-rally on an indoor court" width="1536" height="1024" fetchpriority="high">
+      </figure>
+      <div class="hero-stage portal-frame">
+        <div class="hero-copy">
+          <p class="hero-kicker" data-motion="hero">${icon('ball')} Pickleball session manager</p>
+          <h1 id="hero-title" data-motion="hero">Own the <em>next point.</em></h1>
+          <p class="hero-description" data-motion="hero">Call courts, build teams, and score every rally. One workspace from the first warm-up through match point.</p>
+          <div class="hero-activate" data-motion="hero">
+            <div class="hero-actions">${startLink()}<a class="btn hero-guide" href="#how">See how it works ${icon('chevron')}</a></div>
+            <p class="hero-note">${icon('check')} No account needed to start.</p>
+          </div>
+        </div>
+        <aside class="hero-score" aria-label="Starting score for doubles is zero, zero, two" data-motion="hero">
+          <span class="hero-score-label">${icon('ball')} Doubles score call</span>
+          <strong aria-hidden="true">0<span>&ndash;</span>0<span>&ndash;</span>2</strong>
+          <a href="${sessionLink('open/courts')}">View courts ${arrow}</a>
+        </aside>
+      </div>
+    </section>
+    <nav class="hero-format portal-frame" aria-label="Open a workspace">
+      ${playModes.map(mode => `<a href="${sessionLink(mode.route)}">${icon(mode.icon)} <span>${mode.name}</span>${arrow}</a>`).join('')}
+    </nav>
+
+    <section class="features-section portal-frame" id="how" aria-labelledby="feature-heading">
+      <div class="portal-section-heading" data-motion="reveal"><h2 id="feature-heading">From check-in to match point.</h2><p>Set up your session, see who's up next, and keep the games moving.</p></div>
+      ${productPreview()}
+    </section>
+
+    <section class="modes-section portal-frame" aria-labelledby="mode-heading" data-motion="reveal">
+      <div class="portal-section-heading"><h2 id="mode-heading">Choose your play mode.</h2><p>Run a drop-in queue or organize a tournament. Both use the same courts.</p></div>
+      <div class="landing-mode-grid">${modeTiles()}</div>
+    </section>
+
+    <section class="portal-frame faq-section" id="faq" aria-labelledby="faq-title" data-motion="reveal">
+      <div><h2 id="faq-title">Before you play.</h2><p>Check-in, access, and session setup.</p></div>
+      <div class="faq-list">${questions.map(([question, answer]) => `
+        <details name="play-faq"><summary>${question}<span aria-hidden="true">${icon('plus')}</span></summary><p>${answer}</p></details>`).join('')}</div>
+    </section>
+
+    <section class="portal-frame portal-cta" id="story" data-motion="reveal">
+      <div><h2>Ready to run a session?</h2><p>Start with empty courts and add your players as they arrive.</p></div>${startLink()}
+    </section>`;
+}
+
+function authView(signup) {
+  const tabs = `
+    <nav class="auth-switch" aria-label="Account">
+      <a href="#signin" ${signup ? '' : 'aria-current="page"'}>Sign in</a>
+      <a href="#signup" ${signup ? 'aria-current="page"' : ''}>Create account</a>
+    </nav>`;
+
+  return `
+    <section class="auth-layout portal-frame">
+      <div class="auth-intro">
+        ${brandMark()}
+        <h1>Keep your game history.</h1>
+        <p>Save players and results to revisit on any device.</p>
+        ${startLink('Keep playing', 'secondary')}
+      </div>
+      <form id="auth-form" class="panel auth-card">
+        ${tabs}
+        <h2>${signup ? 'Create your history account' : 'Welcome back'}</h2>
+        <p>${signup ? 'Set up an account to keep your saved sessions in one place.' : 'Sign in to see your saved sessions.'}</p>
+        ${signup ? field('name', 'Your name', 'text', '', 'required maxlength="60" autocomplete="nickname"') : ''}
+        ${field('email', 'Email', 'email', '', 'required autocomplete="email"')}
+        ${field('password', 'Password', 'password', '', `required minlength="8" autocomplete="${signup ? 'new-password' : 'current-password'}"`)}
+        <input name="signup" type="hidden" value="${signup}">
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary full" type="submit">${signup ? 'Create history account' : 'Sign in'} ${arrow}</button>
+      </form>
+    </section>`;
+}
+
+function pending() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_DRAFT) || 'null'); }
+  catch { return null; }
+}
+
+const dateLabel = value => new Date(value).toLocaleString('en-PH', {timeZone: 'Asia/Manila'});
+const archiveSummary = (players, games) => `
+  <div class="archive-metrics"><span>${icon('people')} ${escape(players)} players</span><span>${icon('trophy')} ${escape(games)} completed games</span></div>`;
+
+function historyView(entries) {
+  const draft = pending();
+  return `
+    <div class="portal-frame archive-layout">
+      <section class="archive-title">
+        <div><span class="archive-icon">${icon('clock')}</span><h1>Event history</h1><p>Revisit saved players and results from past sessions.</p></div>
+        ${startLink('Back to Open Play')}
+      </section>
+      ${notice ? `<p class="callout" role="status">${escape(notice)}</p>` : ''}
+      ${draft ? `
+        <section class="panel archive-draft">
+          <div class="archive-draft-copy"><p class="feature-label">${icon('file')} Session snapshot</p><h2>Ready to save: ${escape(draft.title)}</h2>
+            ${archiveSummary(draft.snapshot.players.length, draft.snapshot.matches.filter(match => match.status === 'final').length)}
+            <p>Saving this event again replaces its previous snapshot.</p>
+          </div>
+          ${historyStore?.user ? `<form id="save-history-form">
+            ${field('title', 'Event name', 'text', draft.title, 'required maxlength="100"')}
+            <p class="form-error" role="alert"></p>
+            <button class="btn primary" type="submit">Save event to my history</button>
+          </form>` : '<p class="archive-draft-note">Sign in to save this snapshot. Your current session stays on this device.</p>'}
+        </section>` : ''}
+      ${historyStore?.user ? `
+        <section class="archive-events">
+          <div class="archive-section-heading"><h2>Saved events <span class="count">${entries.length}</span></h2><button class="btn secondary" data-action="logout">Sign out</button></div>
+          <div class="event-cards">${entries.length ? entries.map(row => `
+            <article class="panel archive-event">
+              <span class="archive-icon">${icon('calendar')}</span><h3>${escape(row.title)}</h3>
+              ${archiveSummary(row.summary.players, row.summary.games)}
+              <small>Saved ${escape(dateLabel(row.saved_at))}</small>
+              <a class="btn secondary" href="#event/${escape(row.event_id)}">View event</a>
+            </article>`).join('') : '<div class="panel archive-empty"><h3>No saved events yet</h3><p>From Open Play, choose Save event to my history in Results or Session settings.</p></div>'}</div>
+        </section>` : `
+        <section class="panel archive-login">
+          <div><span class="archive-icon">${icon('user')}</span><h2>Keep your history across devices</h2><p>A history account is optional. You can run a session before signing in.</p></div>
+          <div class="archive-actions"><a class="btn primary" href="#signin">Sign in for history</a><a class="btn secondary" href="#signup">Create account</a></div>
+        </section>`}
+    </div>`;
+}
+
+function eventView(detail) {
+  const snapshot = detail.snapshot, games = snapshot.matches.filter(match => match.status === 'final');
+  return `
+    <div class="portal-frame archive-layout">
+      <section class="archive-title"><div><span class="archive-icon">${icon('trophy')}</span><h1>${escape(detail.title)}</h1>${archiveSummary(snapshot.players.length, games.length)}</div><a class="btn secondary" href="#history">All events</a></section>
+      <div class="archive-report">
+        <section class="panel"><h2>Game results</h2><div class="results-list">${games.map(match => `
+          <article class="result-row"><div><strong>${escape(match.sides[0]?.name || 'Side A')}</strong> vs <strong>${escape(match.sides[1]?.name || 'Side B')}</strong><small>${escape(match.label || match.mode)}${match.finished ? ' &middot; ' + escape(dateLabel(match.finished)) : ''}</small></div><span class="result-score">${match.result ? escape(match.result.join(' - ')) : 'Unscored'}</span></article>`).join('') || '<p>No completed games in this snapshot.</p>'}</div></section>
+        <section class="panel"><h2>Players</h2><div class="history-players">${snapshot.players.map(player => `<span>${escape(player.name)} <small>${escape(player.skill)}</small></span>`).join('')}</div></section>
+      </div>
+    </div>`;
+}
+
+function focusSection(route, {smooth = false} = {}) {
+  const section = document.getElementById(route);
+  if (!section) return;
+  const title = section.querySelector('h2') || section;
+  title.tabIndex = -1;
+  title.focus({preventScroll: true});
+  if (!smooth || !smoothLandingScroll(section)) section.scrollIntoView();
+}
+
+async function render({focus = false} = {}) {
+  const generation = ++renderId;
+  const [route, id] = (location.hash.slice(1) || 'home').split('/');
+  chrome();
+  main.className = 'portal-main';
+
+  if (!['history', 'signin', 'signup', 'event'].includes(route)) {
+    if (!main.querySelector('.public-hero')) main.innerHTML = landing();
+    startLandingMotion(main, {intro:route === 'home'});
+    if (['story', 'how', 'faq'].includes(route)) requestAnimationFrame(() => focusSection(route));
+    else if (focus) main.focus({preventScroll: true});
+    return;
+  }
+  stopLandingMotion();
+  if (route === 'signin' || route === 'signup') {
+    main.innerHTML = authView(route === 'signup');
+    if (focus) main.focus({preventScroll: true});
+    return;
+  }
+
+  main.innerHTML = '<div class="portal-frame archive-layout"><section class="panel archive-empty" role="status">Loading your history...</section></div>';
+  try {
+    historyStore ||= await new EventHistory().init();
+    const entries = historyStore.user && route === 'history' ? await historyStore.list() : [];
+    const detail = historyStore.user && route === 'event' ? await historyStore.get(id) : null;
+    if (generation !== renderId) return;
+    main.innerHTML = detail ? eventView(detail) : historyView(entries);
+    if (focus && document.activeElement === document.body) main.focus({preventScroll: true});
+  } catch (error) {
+    if (generation !== renderId) return;
+    main.innerHTML = `<div class="portal-frame archive-layout"><section class="panel archive-empty"><h1>History is unavailable right now.</h1><p>Your current session and pending snapshot are still on this device.</p><div class="archive-actions"><a class="btn secondary" href="#signin">Sign in</a> ${startLink()}</div><p class="form-error" role="alert">${escape(error.message)}</p></section></div>`;
+  }
+}
+
+function showError(error, source = main) {
+  let alert = source.querySelector('.form-error');
+  if (!alert) {
+    alert = document.createElement('p');
+    alert.className = 'form-error';
+    alert.setAttribute('role', 'alert');
+    source.prepend(alert);
+  }
+  alert.textContent = error.message;
+}
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (!['auth-form', 'save-history-form'].includes(form.id)) return;
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(form));
+  const button = form.querySelector('[type="submit"]');
+  button.disabled = true;
+  try {
+    historyStore ||= await new EventHistory().init();
+    if (form.id === 'auth-form') {
+      const result = await historyStore.signIn({...data, signup: data.signup === 'true'});
+      notice = result.confirmation ? 'Check your email to confirm your account, then return to sign in. Your pending event stays on this device.' : '';
+      location.hash = 'history';
+    } else {
+      const draft = pending();
+      if (!draft) throw new Error('Return to Open Play and choose the event to save.');
+      await historyStore.save({...draft, title: data.title});
+      localStorage.removeItem(HISTORY_DRAFT);
+      notice = 'Event saved to your history.';
+      await render();
+    }
+  } catch (error) {
+    showError(error, form);
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
+});
+
+document.addEventListener('click', async event => {
+  const button = event.target.closest('[data-action="logout"]');
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await historyStore.signOut();
+    notice = 'Signed out. Your Open Play session is unchanged.';
+    await render();
+  } catch (error) {
+    showError(error, button.closest('.archive-events') || main);
+    button.disabled = false;
+  }
+});
+
+setupComponents();
+document.addEventListener('click', event => {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const anchor = event.target.closest('a[href^="#"]');
+  const section = anchor?.hash.slice(1);
+  if (!['story', 'how', 'faq'].includes(section) || !main.querySelector('.public-hero')) return;
+  event.preventDefault();
+  if (location.hash !== anchor.hash) history.pushState(null, '', anchor.hash);
+  requestAnimationFrame(() => focusSection(section, {smooth:true}));
+});
+window.addEventListener('hashchange', () => {
+  setPlayMenu(false);
+  if (location.hash === '#main') return;
+  if (!['#story', '#how', '#faq'].includes(location.hash)) window.scrollTo(0, 0);
+  render({focus: true});
+});
+window.addEventListener('pagehide', stopLandingMotion);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && main.querySelector('.public-hero')) startLandingMotion(main);
+});
+footer.addEventListener('click', event => {
+  if (event.target.closest('[data-back-to-top]') && location.hash === '#home') {
+    event.preventDefault();
+    window.scrollTo(0, 0);
+    header.querySelector('.brand')?.focus({preventScroll: true});
+  }
+});
+render();

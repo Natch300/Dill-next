@@ -1,10 +1,27 @@
 import { validResult } from './scoring.js';
-export const formats = { single: 'Single Elimination', double: 'Double Elimination', round: 'Round Robin', pool: 'Pool Play', playoffs: 'Pool Play + Playoffs' };
+export const formats = { single: 'Single Elimination', double: 'Double Elimination', round: 'Round Robin', pool: 'Pool Play + Playoffs', playoffs: 'Pool Play + Playoffs' };
+export const hasPlayoffs=t=>['pool','playoffs'].includes(t.format);
+export const supportsThirdPlace=t=>t.format==='single'||hasPlayoffs(t);
 export const divisions = ['Open singles', 'Men’s singles', 'Women’s singles', 'Open doubles', 'Men’s doubles', 'Women’s doubles', 'Mixed doubles'];
 export const uid = () => crypto.randomUUID();
 const nextPower = n => 2 ** Math.ceil(Math.log2(n));
 const ref = (m, outcome = 'winner') => ({ match: m.id, outcome });
 const direct = entrant => ({ entrant: entrant?.id ?? null });
+
+export function tournamentStage(t,m,matches){
+  if(m.section==='Pool play')return 'early';
+  if(m.section==='Finals')return 'final';
+  const last=Math.max(...matches.filter(g=>g.eventId===t.id&&g.section===m.section).map(g=>g.round));
+  if(t.format==='double')return m.round===last?'semifinal':'early';
+  return m.round===last?'final':m.round===last-1?'semifinal':'early';
+}
+export function tournamentRules(t,m,matches){
+  if(m.rules)return {...m.rules};
+  return {target:t.roundTargets?.[tournamentStage(t,m,matches)]??t.target,margin:t.margin};
+}
+export function validateTournamentRules(targets,margin){
+  if(Object.values(targets).some(n=>!Number.isInteger(n)||n<1||n>99)||!Number.isInteger(margin)||margin<1||margin>5)throw new Error('Use point targets from 1 to 99 and a win margin from 1 to 5.');
+}
 
 function game(t, label, round, section, sources, pool = null) {
   return { id: uid(), eventId: t.id, mode: 'tournament', label, round, section, pool, sources,
@@ -30,11 +47,19 @@ function elimination(t, entrants, section = 'Winners', prefix = 'W') {
   return rounds;
 }
 
+function appendThirdPlace(t, rounds, matches, entrantCount) {
+  // With three entrants, one semifinal is a bye and produces no loser.
+  if (!t.playForThird || !supportsThirdPlace(t) || entrantCount < 4) return;
+  const final = rounds.at(-1)[0];
+  const sources = rounds.at(-2).map(match => ref(match, 'loser'));
+  matches.push({ ...game(t, 'Third-place match', final.round, final.section, sources), thirdPlace: true });
+}
+
 export function generateTournament(t) {
   const entrants = t.entrants;
   if (entrants.length < 2 || entrants.length > 24) throw new Error('Register between 2 and 24 entrants.');
   if (!formats[t.format]) throw new Error('Choose a tournament format.');
-  if (![11, 15, 21].includes(t.target) || !Number.isInteger(t.margin) || t.margin < 1 || t.margin > 5) throw new Error('Check the game target and win margin.');
+  validateTournamentRules({early:t.target,...t.roundTargets},t.margin);
   if (t.end && t.start && new Date(t.end) < new Date(t.start)) throw new Error('End must be on or after start.');
   const ids = entrants.flatMap(e => e.playerIds);
   if (new Set(ids).size !== ids.length) throw new Error('Each player can register only once.');
@@ -44,7 +69,7 @@ export function generateTournament(t) {
   if (['round', 'pool', 'playoffs'].includes(t.format)) {
     const count = t.format === 'round' ? 1 : t.pools;
     if (count > 1 && (count < 2 || count > 6 || entrants.length < count * 3)) throw new Error('Use 2–6 pools with at least 3 entrants per pool.');
-    if (t.format === 'playoffs' && (!Number.isInteger(t.qualify) || t.qualify < 1 || t.qualify > 3 || Math.floor(entrants.length / count) < t.qualify)) throw new Error('Choose 1–3 qualifiers, no more than the smallest pool.');
+    if (hasPlayoffs(t) && (!Number.isInteger(t.qualify) || t.qualify < 1 || t.qualify > 3 || Math.floor(entrants.length / count) < t.qualify)) throw new Error('Choose 1–3 qualifiers, no more than the smallest pool.');
     const groups = Array.from({ length: count }, () => []);
     // Snake seeding balances registration seeds across pools.
     entrants.forEach((e, i) => { const batch = Math.floor(i / count); groups[batch % 2 ? count - 1 - i % count : i % count].push(e); });
@@ -62,6 +87,7 @@ export function generateTournament(t) {
   } else {
     const winners = elimination(t, entrants);
     matches = winners.flat();
+    appendThirdPlace(t, winners, matches, entrants.length);
     if (t.format === 'double') {
       let lower = [];
       if (winners.length > 1) {
@@ -127,13 +153,27 @@ export function standings(t, matches, pool = null) {
 }
 
 export function seedPlayoffs(t, matches) {
+  if(!hasPlayoffs(t))return [];
   if (matches.some(m => m.eventId === t.id && m.section === 'Playoffs')) return [];
   const poolGames = matches.filter(m => m.eventId === t.id && m.section === 'Pool play');
   if (!poolGames.length || poolGames.some(m => m.status !== 'final')) return [];
+  const pools=[...new Set(t.entrants.map(e=>e.pool))];
+  if(!Number.isInteger(t.qualify)||t.qualify<1||t.qualify>3||pools.some(pool=>t.entrants.filter(e=>e.pool===pool).length<t.qualify))throw new Error('Choose 1–3 qualifiers, no more than the smallest pool.');
   const qualified = [...new Set(t.entrants.map(e => e.pool))].flatMap(pool => standings(t, matches, pool).slice(0, t.qualify).map((e, i) => ({ ...e, finish: i + 1 })));
   qualified.sort((a, b) => a.finish - b.finish || b.wins / b.played - a.wins / a.played || b.diff / b.played - a.diff / a.played || b.pf / b.played - a.pf / a.played || a.seed - b.seed);
   t.qualifiers = qualified.map((e, i) => ({ id: e.id, pool: e.pool, finish: e.finish, seed: i + 1 }));
-  const generated = elimination(t, qualified, 'Playoffs', 'P').flat();
+  // Spread ranked seeds across the draw: 1 v 4 and 2 v 3 for four qualifiers.
+  // Null slots give the top seeds byes without counting a bye as a played game.
+  let seeds=[1,2];
+  while(seeds.length<nextPower(qualified.length)){const total=seeds.length*2;seeds=seeds.flatMap(seed=>[seed,total+1-seed]);}
+  let draw=seeds.map(seed=>qualified[seed-1]||null);
+  if(pools.length===2&&t.qualify===2){
+    const leadingPool=qualified[0].pool;
+    draw=[qualified[0],qualified.find(e=>e.pool!==leadingPool&&e.finish===2),qualified.find(e=>e.pool!==leadingPool&&e.finish===1),qualified.find(e=>e.pool===leadingPool&&e.finish===2)];
+  }
+  const rounds = elimination(t, draw, 'Playoffs', 'P');
+  const generated = rounds.flat();
+  appendThirdPlace(t, rounds, generated, qualified.length);
   resolveMatches(t, [...matches, ...generated]);
   return generated;
 }
@@ -149,7 +189,9 @@ export function correctTournament(t, matches, m, result) {
   const downstream = descendants(m.id, matches);
   if (m.section === 'Pool play') downstream.push(...matches.filter(g => g.eventId === t.id && g.section === 'Playoffs'));
   if (downstream.some(g => g.courtId || g.status === 'final')) throw new Error('Release downstream courts and clear affected later results before correcting this match.');
-  if (result && !validResult(...result, t.target, t.margin)) throw new Error(`Enter a valid final score: to ${t.target}, win by ${t.margin}.`);
+  const rules=tournamentRules(t,m,matches);
+  if (result && !validResult(...result, rules.target, rules.margin)) throw new Error(`Enter a valid final score: to ${rules.target}, win by ${rules.margin}.`);
+  if(result)m.rules=rules;
   if (m.section === 'Pool play') {
     for (let i = matches.length - 1; i >= 0; i--) if (matches[i].eventId === t.id && matches[i].section === 'Playoffs') matches.splice(i, 1);
     t.qualifiers = [];
@@ -160,5 +202,5 @@ export function correctTournament(t, matches, m, result) {
   m.winner = result ? m.sides[result[0] > result[1] ? 0 : 1].id : null;
   m.loser = result ? m.sides[result[0] > result[1] ? 1 : 0].id : null;
   resolveMatches(t, matches);
-  if (t.format === 'playoffs') matches.push(...seedPlayoffs(t, matches));
+  if (hasPlayoffs(t)) matches.push(...seedPlayoffs(t, matches));
 }

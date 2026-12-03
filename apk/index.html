@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101622">
+  <title>Welcome to Dill Next</title>
+  <link rel="icon" href="../assets/dill-mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/brand.css">
+  <link rel="stylesheet" href="intro.css">
+  <script src="intro.js" defer></script>
+</head>
+<body>
+  <main class="intro-shell">
+    <header class="intro-header">
+      <img src="../assets/dill-mark.svg" width="44" height="44" alt="Dill Next">
+      <a class="intro-skip" data-intro-exit href="../club.html?play=1#open/courts" hidden>Skip intro</a>
+    </header>
+
+    <section class="intro-deck" aria-label="Introduction" data-intro-deck>
+      <article class="intro-slide" data-intro-slide aria-labelledby="welcome-title">
+        <div class="intro-art intro-photo" aria-hidden="true">
+          <img src="../assets/rally-hero.webp" width="1536" height="1024" alt="" fetchpriority="high" draggable="false">
+          <div class="intro-photo-tag"><span></span> Pickleball, in play</div>
+        </div>
+        <div class="intro-copy">
+          <h1 id="welcome-title">Welcome to <em>Dill Next.</em></h1>
+          <p>Run your pickleball session, from the first check-in to the final point.</p>
+        </div>
+      </article>
+
+      <article class="intro-slide" data-intro-slide aria-labelledby="lineup-title" hidden>
+        <div class="intro-art intro-lineup" aria-hidden="true">
+          <div class="court-lines"></div>
+          <div class="lineup-card">
+            <div class="lineup-header"><strong>Partner table</strong><span>Team 1</span></div>
+            <div class="lineup-player"><span class="player-initials">AS</span> Ari Santos <span class="player-check">✓</span></div>
+            <div class="lineup-player"><span class="player-initials">BR</span> Bea Reyes <span class="player-check">✓</span></div>
+          </div>
+          <div class="lineup-next"><span></span><strong>Court 1</strong><small>Next group ready</small></div>
+        </div>
+        <div class="intro-copy">
+          <h1 id="lineup-title">Build your <em>lineup.</em></h1>
+          <p>Add players, tap them into teams, then call the next group to an open court.</p>
+        </div>
+      </article>
+
+      <article class="intro-slide" data-intro-slide aria-labelledby="scoring-title" hidden>
+        <div class="intro-art intro-scoring" aria-hidden="true">
+          <div class="score-preview">
+            <div class="score-preview-heading"><span>Live scoring</span><span>To 11</span></div>
+            <div class="score-preview-pads">
+              <div><small>Side A</small><strong>6</strong></div>
+              <div><small>Side B</small><strong>8</strong></div>
+            </div>
+            <div class="score-preview-call">8–6–1 <span>Score call</span></div>
+          </div>
+        </div>
+        <div class="intro-copy">
+          <h1 id="scoring-title">Score every <em>rally.</em></h1>
+          <p>Tap the rally winner, save the result, or switch to Tournament to run a bracket.</p>
+        </div>
+      </article>
+    </section>
+
+    <footer class="intro-footer">
+      <nav class="intro-pages" aria-label="Intro slides" data-intro-pages hidden>
+        <button type="button" data-intro-page="0" aria-label="Slide 1, Welcome" aria-current="step"><span></span></button>
+        <button type="button" data-intro-page="1" aria-label="Slide 2, Lineup"><span></span></button>
+        <button type="button" data-intro-page="2" aria-label="Slide 3, Scoring"><span></span></button>
+      </nav>
+      <p class="intro-sr-only" role="status" data-intro-status></p>
+      <div class="intro-actions">
+        <button class="intro-back" type="button" data-intro-back hidden>Back</button>
+        <button class="intro-primary" type="button" data-intro-next hidden>Next <span aria-hidden="true">→</span></button>
+        <a class="intro-primary" data-intro-finish data-intro-exit href="../club.html?play=1#open/courts">Start Open Play <span aria-hidden="true">→</span></a>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

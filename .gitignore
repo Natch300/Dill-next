@@ -1,5 +1,13 @@
 node_modules/
 dist/
+dist-apk/
+/vendor/gsap.js
+/vendor/lenis.js
+/vendor/lenis.css
+/vendor/lenis-LICENSE.txt
+/vendor/spotlight.js
+/vendor/spotlight.css
+/vendor/spotlight-LICENSE.txt
 .env
 .env.local
 test-results/

@@ -1,30 +1,69 @@
 import { startScore, rally, undo, validResult } from './scoring.js';
-import { uid, generateTournament, correctTournament } from './tournament.js';
-export const modes = { open: 'Open Play', tournament: 'Tournament', mixer: 'Social Mixer', challenge: 'Challenge Court' };
+import { uid, generateTournament, correctTournament, tournamentRules, validateTournamentRules, hasPlayoffs, seedPlayoffs, resolveMatches, supportsThirdPlace } from './tournament.js';
+import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, entryPlayers, queueEntries } from './court-queues.js';
+export const modes = { open: 'Open Play', tournament: 'Tournament' };
 export const skills = ['Beginner', 'Intermediate', 'Advanced'];
 const fail = message => { throw new Error(message); };
+function setThirdPlace(tournament, enabled) {
+  if (typeof enabled !== 'boolean') fail('Choose whether to play a third-place match.');
+  if (enabled && !supportsThirdPlace(tournament)) fail('Third-place matches are available in single elimination and pool playoffs.');
+  if (tournament.status !== 'registration' && enabled !== (tournament.playForThird === true)) {
+    fail('Set the third-place match option before generating matches.');
+  }
+  tournament.playForThird = enabled;
+}
 export function emptyState() {
-  return { schema: 1, settings: { name: 'Dill Next', accent: '#d5f36b', challengeLimit: 2, openSize: 4, matching: 'mixed' },
-    session: { id: uid(), title: 'Dill Next club session', created: new Date().toISOString() },
+  return { schema: 1, settings: { name: 'Dill Next', accent: '#d5f36b', openSize: 4, matching: 'mixed' },
+    session: { id: uid(), title: 'Open Play', created: new Date().toISOString() },
     courts: Array.from({ length: 3 }, (_, i) => ({ id: uid(), name: `Court ${i + 1}`, status: 'available', matchId: null })),
-    players: [], open: [], mixer: [], challenge: [], tournament: null, matches: [], events: [], round: 0 };
+    players: [], open: [], mixer: [], challenge: [], courtCheckIns: [], tournament: null, matches: [], events: [], round: 0 };
+}
+const retiredModes = ['mixer', 'challenge'];
+export function retireLegacyModes(state) {
+  // Keep the legacy fields for older Supabase schemas and preserve match history.
+  for (const mode of retiredModes) state[mode] = [];
+  for (const match of state.matches) {
+    if (!retiredModes.includes(match.mode)) continue;
+    if (!match.courtId && ['final', 'cancelled'].includes(match.status)) continue;
+    const court = state.courts.find(item => item.matchId === match.id);
+    if (court) {
+      court.matchId = null;
+      court.status = 'available';
+    }
+    match.courtId = null;
+    if (match.status !== 'final') match.status = 'cancelled';
+  }
+  return state;
 }
 export const player = (s, id) => s.players.find(p => p.id === id);
 export const activeMatch = (s, court) => s.matches.find(m => m.id === court.matchId);
 const active = s => s.matches.filter(m => m.courtId && !['final', 'cancelled'].includes(m.status));
 export const busyPlayers = s => new Set(active(s).flatMap(m => m.sides.flatMap(e => e?.playerIds ?? [])));
-export function eligible(s, mode = 'open') {
+export function eligible(s, mode = 'open', courtId) {
   const busy = busyPlayers(s);
-  return s[mode].filter(e => (e.status === 'waiting' || !e.status) && !e.paused && e.playerIds.every(id => !busy.has(id))).sort((a, b) => a.arrived - b.arrived);
+  return queueEntries(s, mode, courtId)
+    .filter(e => (e.status === 'waiting' || !e.status) && !e.paused && entryPlayers(e).every(id => !busy.has(id)))
+    .sort((a, b) => (a.arrived ?? 0) - (b.arrived ?? 0));
 }
-export function nextGroup(s) {
-  const waiting = eligible(s), size = s.settings.openSize;
+export function clearableOpenEntries(s, courtId) {
+  const busy = busyPlayers(s);
+  return queueEntries(s, 'open', courtId).filter(entry =>
+    ['waiting', 'paused'].includes(entry.status) && entryPlayers(entry).every(id => !busy.has(id)));
+}
+export function nextGroup(s, courtId) {
+  const waiting = eligible(s, 'open', courtId), size = s.settings.openSize;
+  const scopes = new Map();
+  for (const entry of waiting) {
+    const scope = entry.courtId ?? null;
+    if (!scopes.has(scope)) scopes.set(scope, []);
+    scopes.get(scope).push(entry);
+  }
   for (const first of waiting) {
     const selected = [first]; let count = first.playerIds.length;
     if (count > size / 2) continue;
     const level = player(s, first.playerIds[0])?.skill;
     if (s.settings.matching === 'same' && first.playerIds.some(id => player(s, id)?.skill !== level)) continue;
-    for (const e of waiting) {
+    for (const e of scopes.get(first.courtId ?? null)) {
       if (e === first || e.playerIds.length > size / 2 || count + e.playerIds.length > size) continue;
       if (s.settings.matching === 'same' && e.playerIds.some(id => player(s, id)?.skill !== level)) continue;
       selected.push(e); count += e.playerIds.length;
@@ -34,11 +73,12 @@ export function nextGroup(s) {
   }
   return [];
 }
-export function estimateWait(s, index = 0) {
-  const games = s.matches.filter(m => m.mode === 'open' && m.status === 'final' && m.started && m.finished);
+export function estimateWait(s, index = 0, courtId) {
+  const games = s.matches.filter(m => m.mode === 'open' && m.status === 'final' && m.started && m.finished
+    && (courtId == null || m.playedCourtId === courtId));
   if (games.length < 3) return null;
   const average = games.reduce((sum, m) => sum + (new Date(m.finished) - new Date(m.started)), 0) / games.length / 60000;
-  const courts = s.courts.filter(c => c.status !== 'closed').length || 1;
+  const courts = courtId == null ? s.courts.filter(c => c.status !== 'closed').length || 1 : 1;
   return Math.max(1, Math.round(average * (1 + Math.floor(index / s.settings.openSize)) / courts));
 }
 function entrySide(s, entries) {
@@ -50,41 +90,73 @@ function getCourt(s, id) {
   if (!c || c.status !== 'available' || c.matchId) fail('That court is unavailable. Choose a free court.');
   return c;
 }
+function checkCapacity(s, mode, court, playerIds) {
+  const players = courtPlayerIds(s, mode, court.id);
+  for (const id of playerIds) players.add(id);
+  if (players.size > COURT_CAPACITY) fail(`${court.name} is full for ${modes[mode]} (maximum ${COURT_CAPACITY} players).`);
+}
+function checkInCourt(s, mode, courtId, playerIds) {
+  if (courtId == null) return null;
+  const court = s.courts.find(item => item.id === courtId);
+  if (!court || court.status === 'closed') fail('This court is closed or unavailable for check-in.');
+  const onAnotherCourt = active(s).some(match => match.courtId !== court.id
+    && match.sides.some(side => side.playerIds.some(id => playerIds.includes(id))));
+  if (onAnotherCourt) fail('A player is already playing on another court.');
+  checkCapacity(s, mode, court, playerIds);
+  return court;
+}
+export function nextCourtGroup(s, courtId, scopeOnly = false) {
+  const courts = s.courts.filter(court => (!courtId || court.id === courtId) && court.status === 'available' && !court.matchId);
+  if (courtId === null) {
+    const court = courts.find(item => courtPlayerIds(s, 'open', item.id).size === 0);
+    return court ? { court, group: nextGroup(s, null) } : {};
+  }
+  // Real-time calls use a full scoped group wherever one is ready.
+  const availableGroups = [];
+  for (const court of courts) {
+    const group = nextGroup(s, court.id);
+    if (group.length) availableGroups.push({ court, group });
+  }
+  if (availableGroups.length) return availableGroups.sort((a, b) => a.group[0].arrived - b.group[0].arrived)[0];
+  // General check-in from earlier sessions can supply an empty scoped queue.
+  if (scopeOnly) return {};
+  const court = courts.find(item => courtPlayerIds(s, 'open', item.id).size === 0);
+  if (!court) return {};
+  return { court, group: nextGroup(s, null) };
+}
 function assign(s, m, courtId, called = false) {
   const c = getCourt(s, courtId), busy = busyPlayers(s);
   if (m.sides.some(e => !e)) fail('Both sides must be known before assigning a court.');
-  if (m.sides.flatMap(e => e.playerIds).some(id => busy.has(id))) fail('A player is already assigned to another court.');
+  const ids = m.sides.flatMap(entryPlayers);
+  if (ids.some(id => busy.has(id))) fail('A player is already assigned to another court.');
+  checkCapacity(s, m.mode, c, ids);
   c.matchId = m.id; c.status = called ? 'called' : 'reserved';
   m.courtId = c.id; m.status = called ? 'called' : 'assigned'; m.called = new Date().toISOString();
 }
-function newGame(s, mode, sides, courtId, extras = {}) {
-  const m = { id: uid(), mode, sides, status: 'ready', courtId: null, result: null, scoring: null, started: null, ...extras };
-  assign(s, m, courtId, mode === 'open'); s.matches.push(m); return m;
+function callOpenGame(s, sides, courtId) {
+  const m = { id: uid(), mode: 'open', sides, status: 'ready', courtId: null, result: null, scoring: null, started: null };
+  assign(s, m, courtId, true);
+  s.matches.push(m);
 }
 function release(s, m) {
   const c = s.courts.find(c => c.id === m.courtId);
   if (c) { c.matchId = null; c.status = 'available'; }
   m.courtId = null;
 }
-export function mixerStandings(s) {
-  return s.mixer.map(e => {
-    const games = s.matches.filter(m => m.mode === 'mixer' && m.status === 'final' && m.sides.some(side => side.playerIds.includes(e.playerId)));
-    return { ...player(s, e.playerId), games: games.length, wins: games.filter(m => m.sides.find(side => side.id === m.winner)?.playerIds.includes(e.playerId)).length,
-      points: games.reduce((sum, m) => sum + (m.result?.[m.sides.findIndex(side => side.playerIds.includes(e.playerId))] ?? 0), 0), paused: e.paused };
-  }).sort((a, b) => b.wins - a.wins || b.points - a.points || a.name.localeCompare(b.name));
-}
 export function dispatch(input, command, payload = {}) {
-  const s = structuredClone(input), p = payload;
+  const s = retireLegacyModes(structuredClone(input)), p = payload;
   const m = p.matchId ? s.matches.find(m => m.id === p.matchId) : null;
   if (p.matchId && !m) fail('Match not found. Refresh and try again.');
+  if (m && !Object.hasOwn(modes, m.mode)) fail('This play mode has been retired.');
   switch (command) {
     case 'register-and-join': {
+      const mode = p.mode ?? 'open';
+      if (!Object.hasOwn(modes, mode)) fail('Choose a play mode.');
       const ids = [uid()];
       let next = dispatch(s, 'add-player', { id: ids[0], name: p.name, skill: p.skill });
       if (p.partner) { ids.push(uid()); next = dispatch(next, 'add-player', { id: ids[1], name: p.partner, skill: p.skill }); }
-      if (p.mode === 'mixer') return dispatch(next, 'mixer-add', { playerId: ids[0] });
-      if (p.mode === 'tournament') return next;
-      return dispatch(next, 'join', { mode: p.mode === 'challenge' ? 'challenge' : 'open', playerIds: ids, name: p.team });
+      if (mode === 'tournament' && p.courtId == null) return next;
+      return dispatch(next, 'join', { mode, courtId: p.courtId, eventId: p.eventId, playerIds: ids, name: p.team });
     }
     case 'add-player': {
       const name = String(p.name ?? '').trim(); if (!name || name.length > 60) fail('Enter a display name of 1–60 characters.');
@@ -92,30 +164,107 @@ export function dispatch(input, command, payload = {}) {
       s.players.push({ id: p.id || uid(), name, skill: p.skill, demo: !!p.demo }); break;
     }
     case 'join': {
-      const ids = p.playerIds;
+      const ids = p.playerIds, mode = p.mode ?? 'open';
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > 2 || new Set(ids).size !== ids.length || ids.some(id => !player(s, id))) fail('Choose distinct registered players.');
-      const list = p.mode === 'challenge' ? s.challenge : s.open;
-      if (p.mode === 'challenge' && ids.length !== 2) fail('Register a pair for Challenge Court.');
-      if (p.mode !== 'challenge' && s.settings.openSize === 2 && ids.length !== 1) fail('Singles accepts one player per entry.');
-      if (list.some(e => e.playerIds.some(id => ids.includes(id)))) fail('A player is already checked in.');
-      list.push({ id: uid(), name: p.name || ids.map(id => player(s, id).name).join(' & '), playerIds: ids, arrived: Date.now(), status: 'waiting', readyIds: [], streak: 0 }); break;
+      if (!Object.hasOwn(modes, mode)) fail('Choose a play mode.');
+      if (mode === 'tournament') {
+        if (!s.tournament || (p.eventId && p.eventId !== s.tournament.id)) fail('This tournament is no longer active.');
+        if (!p.courtId) fail('Choose a court for tournament check-in.');
+      }
+      const singles = mode === 'open' ? s.settings.openSize === 2 : mode === 'tournament' && s.tournament.division.includes('singles');
+      if (singles && ids.length !== 1) fail('Singles accepts one player per entry.');
+      if (ids.some(id => courtCheckIn(s, mode, undefined, id))) fail('A player is already checked in.');
+      const court = checkInCourt(s, mode, p.courtId, ids);
+      const scope = court ? { courtId: court.id } : {};
+      const entry = { id: uid(), name: p.name || ids.map(id => player(s, id).name).join(' & '), playerIds: ids, arrived: Date.now(), status: 'waiting', ...scope };
+      if (mode === 'tournament') {
+        (s.courtCheckIns ??= []).push({ ...entry, mode, eventId: s.tournament.id });
+      } else {
+        s[mode].push({ ...entry, readyIds: [], streak: 0 });
+      }
+      break;
     }
     case 'queue-action': {
-      if (!['open', 'challenge'].includes(p.mode)) fail('Invalid queue.');
-      const list = s[p.mode], e = list.find(e => e.id === p.id); if (!e) fail('Entry not found.');
-      if (['called', 'playing'].includes(e.status)) fail('Release the active call before changing this entry.');
-      if (p.action === 'remove') list.splice(list.indexOf(e), 1);
-      else if (p.action === 'pause') e.status = 'paused';
-      else if (p.action === 'resume') e.status = 'waiting';
+      const mode = p.mode;
+      if (!Object.hasOwn(modes, mode)) fail('Invalid queue.');
+      const list = mode === 'tournament' ? s.courtCheckIns || [] : s[mode];
+      const e = list.find(entry => entry.id === p.id);
+      if (!e || (mode === 'tournament' && e.eventId !== s.tournament?.id)) fail('Entry not found.');
+      const busy = busyPlayers(s);
+      const ids = entryPlayers(e);
+      if (['called', 'playing'].includes(e.status) || ids.some(id => busy.has(id))) fail('Release the active call before changing this entry.');
+      if (p.action === 'remove') {
+        if (p.playerIds) {
+          if (!Array.isArray(p.playerIds) || !p.playerIds.length || p.playerIds.some(id => !ids.includes(id))) fail('Choose players in this entry.');
+          const remaining = ids.filter(id => !p.playerIds.includes(id));
+          if (remaining.length) {
+            e.playerIds = remaining;
+            e.name = remaining.map(id => player(s, id).name).join(' & ');
+            if (e.readyIds) e.readyIds = e.readyIds.filter(id => remaining.includes(id));
+            break;
+          }
+        }
+        list.splice(list.indexOf(e), 1);
+      }
+      else if (p.action === 'move-court') {
+        if (mode === 'tournament' && !p.courtId) fail('Choose a court for tournament check-in.');
+        const court = checkInCourt(s, mode, p.courtId, entryPlayers(e));
+        if (court) e.courtId = court.id;
+        else delete e.courtId;
+        e.arrived = Date.now();
+      }
+      else if (mode === 'tournament') fail('Tournament check-ins can only be moved or removed.');
+      else if (p.action === 'pause' || p.action === 'resume') {
+        e.status = p.action === 'pause' ? 'paused' : 'waiting';
+      }
       else if (p.action === 'back') e.arrived = Date.now();
       else fail('Unknown queue action.'); break;
+    }
+    case 'clear-open-queue': {
+      if (p.courtId !== null && !s.courts.some(court => court.id === p.courtId)) fail('Choose a court queue to clear.');
+      if (p.entryIds !== undefined && (!Array.isArray(p.entryIds) || p.entryIds.some(id => typeof id !== 'string'))) fail('Choose queue entries to clear.');
+      const clearedIds = new Set(clearableOpenEntries(s, p.courtId)
+        .filter(entry => p.entryIds === undefined || p.entryIds.includes(entry.id)).map(entry => entry.id));
+      s.open = s.open.filter(entry => !clearedIds.has(entry.id));
+      break;
     }
     case 'pair-entries': {
       const entries=p.entryIds?.map(id=>s.open.find(e=>e.id===id));
       if(!entries||entries.length!==2||entries[0]===entries[1]||entries.some(e=>!e||e.status!=='waiting'||e.playerIds.length!==1))fail('Choose two waiting solo entries to pair.');
       if(s.settings.openSize!==4)fail('Partners are available in doubles.');
+      const courtId = entries[0].courtId ?? null;
+      if ((entries[1].courtId ?? null) !== courtId) fail('Choose players from the same court queue.');
       s.open=s.open.filter(e=>!entries.some(x=>x.id===e.id));const ids=entries.flatMap(e=>e.playerIds);
-      s.open.push({id:uid(),name:ids.map(id=>player(s,id).name).join(' & '),playerIds:ids,arrived:Math.max(...entries.map(e=>e.arrived)),status:'waiting',readyIds:[],streak:0});break;
+      s.open.push({id:uid(),name:ids.map(id=>player(s,id).name).join(' & '),playerIds:ids,arrived:Math.max(...entries.map(e=>e.arrived)),status:'waiting',readyIds:[],streak:0,...(courtId?{courtId}:{})});break;
+    }
+    case 'save-open-pairings': {
+      const rows=p.rows,size=s.settings.openSize/2;
+      if(!Array.isArray(rows)||!rows.length||rows.length>128||rows.some(row=>!Array.isArray(row.playerIds)||row.playerIds.length<1||row.playerIds.length>size))fail('Fill at least one partner row. Singles accepts one player per row.');
+      const ids=rows.flatMap(row=>row.playerIds),selected=new Set(ids),busy=busyPlayers(s);
+      if(selected.size!==ids.length||ids.some(id=>!player(s,id)))fail('Use each registered player only once.');
+      if(ids.some(id=>busy.has(id))||s.open.some(e=>e.status!=='waiting'&&e.playerIds.some(id=>selected.has(id))))fail('Release active games or resume paused players before changing partners.');
+      const original=new Map(s.open.flatMap(e=>e.playerIds.map(id=>[id,e])));
+      const rowCourts = rows.map(row => {
+        const scopes = new Set(row.playerIds.filter(id => original.has(id)).map(id => original.get(id).courtId ?? null));
+        if (p.courtId !== undefined) scopes.add(p.courtId);
+        if (scopes.size > 1) fail('Choose players from the same court queue.');
+        return [...scopes][0] ?? null;
+      });
+      for (const courtId of new Set(rowCourts)) {
+        checkInCourt(s, 'open', courtId, rows.flatMap((row, index) => rowCourts[index] === courtId ? row.playerIds : []));
+      }
+      s.open=s.open.flatMap(e=>{
+        const remaining=e.playerIds.filter(id=>!selected.has(id));
+        if(remaining.length===e.playerIds.length)return[e];
+        return remaining.length?[{...e,playerIds:remaining,name:remaining.map(id=>player(s,id).name).join(' & '),readyIds:[]}]:[];
+      });
+      for(const [index,row] of rows.entries()){
+        const old=original.get(row.playerIds[0]);
+        const unchanged=old&&old.playerIds.length===row.playerIds.length&&old.playerIds.every(id=>row.playerIds.includes(id));
+        const courtId = rowCourts[index];
+        s.open.push({id:unchanged?old.id:uid(),name:String(row.name||row.playerIds.map(id=>player(s,id).name).join(' & ')).slice(0,80),playerIds:[...row.playerIds],arrived:Math.max(...row.playerIds.map(id=>original.get(id)?.arrived??Date.now())),status:'waiting',readyIds:[],streak:unchanged?old.streak:0,...(courtId?{courtId}:{})});
+      }
+      break;
     }
     case 'unpair-entry': {
       const e=s.open.find(e=>e.id===p.id);if(!e||!['waiting','paused'].includes(e.status)||e.playerIds.length!==2)fail('Choose an unassigned partner entry.');
@@ -123,15 +272,55 @@ export function dispatch(input, command, payload = {}) {
     }
     case 'call-selected':
     case 'call-next': {
-      const group=command==='call-selected'?(p.entryIds||[]).map(id=>eligible(s).find(e=>e.id===id)):nextGroup(s);
-      if(!group.length||group.some(e=>!e)||new Set(group.map(e=>e.id)).size!==group.length||group.reduce((n,e)=>n+e.playerIds.length,0)!==s.settings.openSize)fail(`Choose eligible entries totaling ${s.settings.openSize} players. Partners stay together.`);
+      if (p.courtId) getCourt(s, p.courtId);
+      let court, group;
+      if (command === 'call-selected') {
+        const waiting = eligible(s);
+        group = (p.entryIds || []).map(id => waiting.find(e => e.id === id));
+        const scopes = new Set(group.filter(Boolean).map(entry => entry.courtId ?? null));
+        const scope = [...scopes][0];
+        if (scopes.size > 1 || (p.courtId && scope && scope !== p.courtId) || (p.scopeOnly && p.courtId !== scope)) {
+          fail('Choose entries from the same court queue.');
+        }
+        const sharedCourt = scope === null && !p.courtId
+          ? s.courts.find(c => c.status === 'available' && !c.matchId && !courtPlayerIds(s, 'open', c.id).size)?.id
+          : undefined;
+        court = getCourt(s, p.courtId || scope || sharedCourt);
+        if (scope === null && courtPlayerIds(s, 'open', court.id).size) fail('Choose a court without a court-specific queue for a shared group.');
+      } else {
+        ({ court, group } = nextCourtGroup(s, p.courtId, p.scopeOnly));
+      }
+      if(!court||!group?.length||group.some(e=>!e)||new Set(group.map(e=>e.id)).size!==group.length||group.reduce((n,e)=>n+e.playerIds.length,0)!==s.settings.openSize)fail(`Choose eligible entries totaling ${s.settings.openSize} players for an available court. Partners stay together.`);
       const size = s.settings.openSize / 2, sides = [[], []];
       // Put intact partner entries first, then fill the remaining side with solo entries.
       for (const e of [...group].sort((a, b) => b.playerIds.length - a.playerIds.length)) {
         const i = sides[0].reduce((n, e) => n + e.playerIds.length, 0) + e.playerIds.length <= size ? 0 : 1; sides[i].push(e);
       }
-      newGame(s, 'open', sides.map(e => entrySide(s, e)), p.courtId);
+      callOpenGame(s, sides.map(e => entrySide(s, e)), court.id);
       group.forEach(e => { e.status = 'called'; e.readyIds = []; }); break;
+    }
+    case 'edit-open-lineup': {
+      if (m?.mode !== 'open' || m.status !== 'called' || !m.courtId || m.scoring) {
+        fail('Edit teams while the Open Play group is called and before scoring starts.');
+      }
+      const calledIds = new Set(m.sides.flatMap(entryPlayers));
+      const sides = p.sides;
+      if (!Array.isArray(sides) || sides.length !== m.sides.length ||
+          sides.some((side, index) => !Array.isArray(side) || side.length !== m.sides[index].playerIds.length)) {
+        fail('Fill each side with the right number of players.');
+      }
+      const ids = sides.flat();
+      if (new Set(ids).size !== calledIds.size || ids.some(id => !calledIds.has(id))) fail('Choose each called player exactly once.');
+      if (p.serving !== undefined && ![0, 1].includes(p.serving)) fail('Choose which side serves first.');
+      // This match uses the toss lineup. Queue entries and individual readiness stay as checked in.
+      m.sides = sides.map((playerIds, index) => ({
+        ...m.sides[index],
+        name: playerIds.map(id => player(s, id).name).join(' & '),
+        playerIds: [...playerIds],
+        entryIds: s.open.filter(entry => entry.playerIds.some(id => playerIds.includes(id))).map(entry => entry.id),
+      }));
+      if (p.serving !== undefined) m.firstServingSide = p.serving;
+      break;
     }
     case 'ready': {
       const e = s.open.find(e => e.id === p.id); if (!e || e.status !== 'called' || !e.playerIds.includes(p.playerId)) fail('No active call for this player.');
@@ -139,18 +328,23 @@ export function dispatch(input, command, payload = {}) {
     }
     case 'cancel-match': {
       release(s, m); m.status = m.mode === 'tournament' ? 'ready' : 'cancelled'; m.scoring = null;
-      if (m.mode === 'open' || m.mode === 'challenge') {
+      if (m.mode === 'open') {
         const ids = m.sides.flatMap(e => e.playerIds);
-        s[m.mode].filter(e => e.playerIds.some(id => ids.includes(id))).forEach(e => {
+        s.open.filter(e => e.playerIds.some(id => ids.includes(id))).forEach(e => {
           e.status = e.playerIds.includes(p.absentId) ? 'paused' : 'waiting'; e.readyIds = [];
         });
       }
       break;
     }
     case 'start-score': {
+      if(m.mode==='tournament'&&m.status==='ready'&&!m.courtId&&p.courtId)assign(s,m,p.courtId);
       if (!m.courtId || !['called', 'assigned', 'playing'].includes(m.status)) fail('Assign a court first.');
       if (m.scoring) fail('Scoring has already started.');
-      m.scoring = startScore({ doubles: m.sides[0].playerIds.length === 2, serving: Number(p.serving || 0), right: p.right || [0, 0], target: m.mode === 'tournament' ? s.tournament.target : 11, margin: m.mode === 'tournament' ? s.tournament.margin : 2 });
+      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):{target:11,margin:2};
+      if(m.mode==='tournament')m.rules=rules;
+      const serving = Number(p.serving ?? m.firstServingSide ?? 0);
+      if (![0, 1].includes(serving)) fail('Choose which side serves first.');
+      m.scoring = startScore({ doubles: m.sides[0].playerIds.length === 2, serving, right: p.right || [0, 0], ...rules });
       m.started = new Date().toISOString(); m.status = 'playing'; s.courts.find(c => c.id === m.courtId).status = 'playing';
       if (m.mode === 'open') s.open.filter(e => m.sides.some(side => side.playerIds.some(id => e.playerIds.includes(id)))).forEach(e => e.status = 'playing');
       break;
@@ -160,27 +354,32 @@ export function dispatch(input, command, payload = {}) {
     case 'save-result': {
       if (m.status === 'final' || m.status === 'cancelled' || m.status === 'bye') fail('This game is no longer active.');
       const result = p.withoutScore ? null : p.result || m.scoring?.points;
-      if (!result && (m.mode === 'tournament' || m.mode === 'challenge')) fail('This mode requires a final score.');
-      if (result && (!Array.isArray(result) || result.length !== 2 || !validResult(...result, m.mode === 'tournament' ? s.tournament.target : 11, m.mode === 'tournament' ? s.tournament.margin : 2))) fail('Enter a valid final score. Reach the target and win by the required margin.');
-      m.finished = new Date().toISOString(); release(s, m);
+      if (!result && m.mode === 'tournament') fail('This mode requires a final score.');
+      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):{target:11,margin:2};
+      if (result && (!Array.isArray(result) || result.length !== 2 || !validResult(...result,rules.target,rules.margin))) fail(`Enter a valid final score: to ${rules.target}, win by ${rules.margin}.`);
+      m.finished = new Date().toISOString();
+      const playedCourtId = m.courtId;
+      if (playedCourtId) m.playedCourtId = playedCourtId;
+      release(s, m);
       if (m.mode === 'tournament') { correctTournament(s.tournament, s.matches, m, result); break; }
       m.result = result; m.status = 'final'; m.winner = result ? m.sides[result[0] > result[1] ? 0 : 1].id : null;
       if (m.mode === 'open') {
-        const ids = m.sides.flatMap(e => e.playerIds);
-        if (p.requeue !== false) s.open.filter(e => e.playerIds.some(id => ids.includes(id))).forEach((e, i) => { e.arrived = Date.now() + i; e.status = 'waiting'; e.readyIds = []; });
-        else s.open = s.open.filter(e => !e.playerIds.some(id => ids.includes(id)));
-      }
-      if (m.mode === 'challenge') {
-        const winning = s.challenge.find(e => e.id === m.winner), losing = s.challenge.find(e => m.sides.some(side => side.id === e.id) && e !== winning);
-        winning.streak++; losing.streak = 0; losing.arrived = Date.now(); losing.status = 'waiting';
-        winning.status = 'waiting';
-        if (winning.streak >= s.settings.challengeLimit) { winning.streak = 0; winning.arrived = Date.now() + 1; }
-        else { winning.arrived = 0; }
-        // Winner remains on this court, reserved until a challenger is available.
-        if (winning.arrived === 0) {
-          const next = eligible(s, 'challenge').find(e => e.id !== winning.id);
-          const court = input.courts.find(c => c.matchId === m.id);
-          if (next) { newGame(s, 'challenge', [structuredClone(winning), structuredClone(next)], court.id); winning.status = 'playing'; next.status = 'playing'; }
+        const ids = new Set(m.sides.flatMap(entryPlayers));
+        const played = entry => entry.playerIds.some(id => ids.has(id));
+        if (p.requeue === false) {
+          s.open = s.open.filter(entry => !played(entry));
+        } else {
+          const returning = s.open.filter(played);
+          if (returning.length) {
+            // QR arrivals use the server clock. Place this group behind the line already on record.
+            const line = queueEntries(s, 'open', returning[0].courtId ?? null);
+            let arrived = line.reduce((tail, entry) => Math.max(tail, (entry.arrived ?? 0) + 1), Date.now());
+            for (const entry of returning) {
+              entry.arrived = arrived++;
+              entry.status = 'waiting';
+              entry.readyIds = [];
+            }
+          }
         }
       }
       break;
@@ -190,17 +389,21 @@ export function dispatch(input, command, payload = {}) {
       correctTournament(s.tournament, s.matches, m, p.result); break;
     }
     case 'settings': {
+      if(p.sessionTitle!==undefined){const title=String(p.sessionTitle).trim();if(!title||title.length>100)fail('Use a session name from 1 to 100 characters.');s.session.title=title;}
       const count = Number(p.courts ?? s.courts.length);
       if (!Number.isInteger(count) || count < 1 || count > 8) fail('Choose 1–8 courts.');
       if (s.courts.slice(count).some(c => c.matchId)) fail('Finish or release active games before removing their courts.');
+      if (s.courts.slice(count).some(court => Object.keys(modes).some(mode => queueEntries(s, mode, court.id).length))) {
+        fail('Move or remove checked-in players before removing their courts.');
+      }
       while (s.courts.length < count) s.courts.push({ id: uid(), name: `Court ${s.courts.length + 1}`, status: 'available', matchId: null });
       s.courts = s.courts.slice(0, count);
       if (p.accent && !/^#[\da-f]{6}$/i.test(p.accent)) fail('Use a six-digit hex color.');
       if (p.openSize && ![2, 4].includes(Number(p.openSize))) fail('Choose singles or doubles.');
       if (Number(p.openSize) === 2 && s.open.some(e => e.playerIds.length > 1)) fail('Remove partner entries before switching to singles.');
-      if (p.challengeLimit && (!Number.isInteger(Number(p.challengeLimit)) || p.challengeLimit < 1 || p.challengeLimit > 5)) fail('Choose a win limit of 1–5.');
       for (const key of ['accent', 'matching']) if (p[key]) s.settings[key] = p[key];
-      for (const key of ['openSize', 'challengeLimit']) if (p[key]) s.settings[key] = Number(p[key]); break;
+      if (p.openSize) s.settings.openSize = Number(p.openSize);
+      break;
     }
     case 'court-status': {
       const c = s.courts.find(c => c.id === p.id); if (!c || c.matchId) fail('Finish or release this court first.');
@@ -210,8 +413,21 @@ export function dispatch(input, command, payload = {}) {
       if (active(s).some(m => m.mode === 'tournament')) fail('Release all tournament courts before starting a new event.');
       if (s.tournament && !p.confirm) fail('Confirm before replacing the active event.');
       if (s.tournament) s.events.push(structuredClone(s.tournament));
+      s.courtCheckIns = [];
       s.tournament = { id: uid(), name: String(p.name || 'Dill Next Cup').slice(0, 80), format: p.format || 'single', division: p.division || 'Open doubles', target: Number(p.target || 11), margin: Number(p.margin || 2), start: p.start || '', end: p.end || '', pools: Number(p.pools || 2), qualify: Number(p.qualify || 2), entrants: [], status: 'registration', qualifiers: [] };
+      setThirdPlace(s.tournament,p.playForThird===undefined?false:p.playForThird);
+      s.tournament.roundTargets={early:Number(p.earlyTarget??s.tournament.target),semifinal:Number(p.semifinalTarget??s.tournament.target),final:Number(p.finalTarget??s.tournament.target)};
+      validateTournamentRules(s.tournament.roundTargets,s.tournament.margin);
       if (s.tournament.start && s.tournament.end && new Date(s.tournament.end) < new Date(s.tournament.start)) fail('End must be on or after start.'); break;
+    }
+    case 'tournament-scoring': {
+      const t=s.tournament;if(!t||p.eventId!==t.id)fail('Open the current tournament scoring settings.');
+      if(p.playForThird!==undefined)setThirdPlace(t,p.playForThird);
+      const targets={early:Number(p.earlyTarget),semifinal:Number(p.semifinalTarget),final:Number(p.finalTarget)},margin=Number(p.margin);
+      validateTournamentRules(targets,margin);
+      // A changed schedule applies only before the first serve; retain historical game rules.
+      for(const game of s.matches.filter(g=>g.eventId===t.id&&(g.started||g.scoring||g.result)))game.rules=tournamentRules(t,game,s.matches);
+      t.roundTargets=targets;t.margin=margin;break;
     }
     case 'register-entrant': {
       const t = s.tournament; if (!t || t.status !== 'registration') fail('Registration is closed.');
@@ -221,38 +437,76 @@ export function dispatch(input, command, payload = {}) {
       if (t.entrants.length >= 24) fail('The tournament is limited to 24 entrants.');
       t.entrants.push({ id: uid(), name: String(p.name || p.playerIds.map(id => player(s, id).name).join(' & ')).slice(0, 80), playerIds: p.playerIds }); break;
     }
-    case 'remove-entrant': if (s.tournament?.status !== 'registration') fail('Registration is closed.'); s.tournament.entrants = s.tournament.entrants.filter(e => e.id !== p.id); break;
-    case 'generate-tournament': if (s.tournament?.status !== 'registration') fail('Create a tournament first.'); s.matches.push(...generateTournament(s.tournament)); s.tournament.status = 'active'; break;
-    case 'assign-match': if (m.status !== 'ready') fail('This match is not ready.'); assign(s, m, p.courtId); break;
-    case 'mixer-add': if (!player(s, p.playerId)) fail('Choose a player.'); if (s.mixer.some(e => e.playerId === p.playerId)) fail('Player is already in the mixer.'); s.mixer.push({ playerId: p.playerId, paused: false, lastSat: 0 }); break;
-    case 'mixer-pause': if (busyPlayers(s).has(p.playerId)) fail('Wait until this game finishes.'); { const e = s.mixer.find(e => e.playerId === p.playerId); if (!e) fail('Player not found.'); e.paused = !e.paused; } break;
-    case 'mixer-round': {
-      if (active(s).some(m => m.mode === 'mixer')) fail('Finish the current mixer round first.');
-      const free = s.courts.filter(c => c.status === 'available'), busy = busyPlayers(s);
-      const stats = mixerStandings(s);
-      const available = s.mixer.filter(e => !e.paused && !busy.has(e.playerId)).sort((a, b) => stats.find(p => p.id === a.playerId).games - stats.find(p => p.id === b.playerId).games || b.lastSat - a.lastSat || a.playerId.localeCompare(b.playerId));
-      const count = Math.min(free.length, Math.floor(available.length / 4)); if (!count) fail('Need four eligible players and a free court.');
-      s.round++; const selected = available.slice(0, count * 4);
-      available.slice(count * 4).forEach(e => e.lastSat = s.round);
-      const repeats = (a, b) => s.matches.filter(m => m.mode === 'mixer' && m.sides.some(side => side.playerIds.includes(a) && side.playerIds.includes(b))).length;
-      for (let i = 0; i < count; i++) {
-        const four = selected.slice(i * 4, i * 4 + 4).map(e => e.playerId);
-        const combos = [[[0,1],[2,3]], [[0,2],[1,3]], [[0,3],[1,2]]];
-        combos.sort((a,b) => a.reduce((n,pair) => n + repeats(four[pair[0]],four[pair[1]]),0) - b.reduce((n,pair) => n + repeats(four[pair[0]],four[pair[1]]),0));
-        newGame(s, 'mixer', combos[0].map(pair => entrySide(s, pair.map(j => ({ id: four[j], playerIds: [four[j]] })))), free[i].id, { round: s.round });
+    case 'advance-playoffs': {
+      const t=s.tournament;
+      if(!t||t.id!==p.eventId||t.status!=='active'||!hasPlayoffs(t))fail('Open an active pool tournament.');
+      const pools=s.matches.filter(g=>g.eventId===t.id&&g.section==='Pool play');
+      if(!pools.length||pools.some(g=>g.status!=='final'))fail('Finish every pool game before creating playoffs.');
+      if(!s.matches.some(g=>g.eventId===t.id&&g.section==='Playoffs')){
+        if(p.qualify!==undefined)t.qualify=Number(p.qualify);
+        s.matches.push(...seedPlayoffs(t,s.matches));
       }
       break;
     }
-    case 'challenge-start': {
-      const queue = eligible(s, 'challenge'); if (queue.length < 2) fail('Two eligible pairs are needed.');
-      newGame(s, 'challenge', queue.slice(0, 2).map(e => structuredClone(e)), p.courtId);
-      queue.slice(0, 2).forEach(e => e.status = 'playing'); break;
+    case 'substitute-player': {
+      const mode=p.mode,t=s.tournament;
+      if(!Object.hasOwn(modes,mode))fail('Choose a play mode.');
+      if(mode==='tournament'&&(!t||t.id!==p.eventId))fail('Open the current tournament lineup.');
+      const entry=(mode==='tournament'?t.entrants:s.open).find(e=>e.id===p.entryId);
+      const ids=entry?.playerIds;
+      if(!entry||!ids.includes(p.outgoingId))fail('This player is no longer in the selected team. Reload the lineup.');
+      const busy=busyPlayers(s);
+      if(ids.some(id=>busy.has(id))||(mode==='open'&&!['waiting','paused'].includes(entry.status)))fail('Finish or release the active game before replacing a player.');
+      let replacement=player(s,p.replacementId);
+      if(p.replacementId==='new'){
+        const name=String(p.name||'').trim();
+        if(!name||name.length>60||!skills.includes(p.skill))fail('Enter the substitute name and a valid skill level.');
+        replacement={id:uid(),name,skill:p.skill};s.players.push(replacement);
+      }
+      if(!replacement||replacement.id===p.outgoingId)fail('Choose a different registered player or add a substitute.');
+      if(busy.has(replacement.id))fail('The substitute is already on a court. Finish their game first.');
+      const used=(mode==='tournament'?t.entrants:s.open).flatMap(e=>e.playerIds);
+      if(used.includes(replacement.id))fail('The substitute is already in this lineup or queue.');
+      const originalName=entry.name,autoName=ids.map(id=>player(s,id).name).join(' & ');
+      entry.playerIds=ids.map(id=>id===p.outgoingId?replacement.id:id);
+      if(entry.name===autoName)entry.name=entry.playerIds.map(id=>player(s,id).name).join(' & ');
+      if(mode==='tournament'){
+        const arrival = courtCheckIn(s, mode, undefined, p.outgoingId);
+        if (arrival) {
+          const replacementArrived = courtCheckIn(s, mode, undefined, replacement.id);
+          const namesBefore = entryPlayers(arrival).map(id => player(s,id).name).join(' & ');
+          arrival.playerIds = arrival.playerIds.flatMap(id => id === p.outgoingId ? replacementArrived ? [] : [replacement.id] : [id]);
+          if (!arrival.playerIds.length) s.courtCheckIns = s.courtCheckIns.filter(item => item !== arrival);
+          else if (arrival.name === namesBefore) arrival.name = arrival.playerIds.map(id => player(s,id).name).join(' & ');
+        }
+        // Resolved future sides use the current entrant; final and active sides remain snapshots.
+        resolveMatches(t,s.matches);
+      }else{entry.arrived=Date.now();entry.readyIds=[];entry.streak=0;}
+      const audit={id:uid(),at:new Date().toISOString(),mode,entryId:p.entryId||p.outgoingId,outgoingId:p.outgoingId,incomingId:replacement.id,previousName:originalName||player(s,p.outgoingId).name};
+      const owner=mode==='tournament'?t:s;owner.substitutions=[...(owner.substitutions||[]),audit];
+      break;
     }
+    case 'set-tournament-lineup': {
+      const t=s.tournament;
+      if(!t||t.id!==p.eventId||t.status!=='registration')fail('Pairings can only be changed during this tournament\'s registration.');
+      const rows=p.rows,size=t.division.includes('doubles')?2:1;
+      if(!Array.isArray(rows)||rows.length<1||rows.length>24||rows.some(row=>!Array.isArray(row.playerIds)||row.playerIds.length!==size))fail(`Complete every entrant with ${size} player${size===1?'':'s'} (up to 24 entrants).`);
+      const ids=rows.flatMap(row=>row.playerIds);
+      if(new Set(ids).size!==ids.length||ids.some(id=>!player(s,id)))fail('Use each registered player only once.');
+      const oldIds=new Set(t.entrants.map(e=>e.id));
+      t.entrants=rows.map(row=>({id:oldIds.has(row.id)?row.id:uid(),name:String(row.name||row.playerIds.map(id=>player(s,id).name).join(' & ')).slice(0,80),playerIds:[...row.playerIds]}));
+      if(new Set(t.entrants.map(e=>e.id)).size!==t.entrants.length)fail('Each team needs its own position.');
+      break;
+    }
+    case 'remove-entrant': if (s.tournament?.status !== 'registration') fail('Registration is closed.'); s.tournament.entrants = s.tournament.entrants.filter(e => e.id !== p.id); break;
+    case 'generate-tournament': if (s.tournament?.status !== 'registration') fail('Create a tournament first.'); s.matches.push(...generateTournament(s.tournament)); s.tournament.status = 'active'; break;
+    case 'assign-match': if (m.status !== 'ready') fail('This match is not ready.'); assign(s, m, p.courtId); break;
     case 'clean-demo': {
       const ids = new Set(s.players.filter(p => p.demo).map(p => p.id));
       if (active(s).some(m => m.sides.some(side => side.playerIds.some(id => ids.has(id))))) fail('Release active demo games first.');
       if (s.tournament?.entrants.some(e => e.playerIds.some(id => ids.has(id)))) { s.events.push(s.tournament); s.tournament = null; }
-      s.players = s.players.filter(p => !p.demo); s.open = s.open.filter(e => !e.playerIds.some(id => ids.has(id))); s.challenge = s.challenge.filter(e => !e.playerIds.some(id => ids.has(id))); s.mixer = s.mixer.filter(e => !ids.has(e.playerId));
+      s.players = s.players.filter(p => !p.demo); s.open = s.open.filter(e => !e.playerIds.some(id => ids.has(id)));
+      s.courtCheckIns = queueEntries(s, 'tournament').filter(entry => !entry.playerIds.some(id => ids.has(id)));
       s.matches = s.matches.filter(m => !m.sides.some(side => side?.playerIds.some(id => ids.has(id))));
       s.events = s.events.filter(t => !t.entrants.some(e => e.playerIds.some(id => ids.has(id)))); break;
     }
@@ -267,6 +521,18 @@ export function validateState(s) {
     if (occupied.has(m.courtId)) fail('Court already booked.'); occupied.add(m.courtId);
     const c = s.courts.find(c => c.id === m.courtId); if (!c || c.matchId !== m.id || ['closed','available'].includes(c.status)) fail('Court assignment is inconsistent.');
     for (const id of m.sides.flatMap(side => side.playerIds)) { if (participants.has(id)) fail('Player is already on a court.'); participants.add(id); }
+  }
+  const courts = new Set(s.courts.map(court => court.id));
+  for (const mode of Object.keys(modes)) {
+    const checkedIn = new Set();
+    for (const entry of queueEntries(s, mode)) {
+      if (entry.courtId != null && !courts.has(entry.courtId)) fail('A player is checked in to an unknown court.');
+      for (const id of entryPlayers(entry)) {
+        if (checkedIn.has(id)) fail('A player is already checked in.');
+        checkedIn.add(id);
+      }
+    }
+    for (const court of s.courts) checkCapacity(s, mode, court, []);
   }
   return true;
 }

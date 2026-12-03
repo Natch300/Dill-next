@@ -13,8 +13,6 @@ export function demoState() {
   s.matches[0].started = new Date(Date.now() - 12 * 60000).toISOString();
   s = dispatch(s, 'call-next', {});
   s.open.filter(e => e.status === 'called').slice(0, 2).forEach(e => e.readyIds = [...e.playerIds]);
-  for (const p of s.players.slice(8)) s = dispatch(s, 'mixer-add', { playerId: p.id });
-  for (let i = 16; i < 24; i += 2) s = dispatch(s, 'join', { mode: 'challenge', name: ['Kitchen Kings','Dink Dynasty','Net Set','Court Crew'][(i - 16) / 2], playerIds: s.players.slice(i,i+2).map(p=>p.id) });
   s = dispatch(s, 'new-tournament', { name: 'Dill Next Weekend Cup', format: 'playoffs', division: 'Open doubles', pools: 2, qualify: 2 });
   for (let i = 0; i < 12; i += 2) s = dispatch(s, 'register-entrant', { name: ['The Dinkers','Green Aces','Baseline Club','Kitchen Crew','Match Point','Third Shot'] [i / 2], playerIds: s.players.slice(i, i + 2).map(p => p.id) });
   s = dispatch(s, 'generate-tournament');

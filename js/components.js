@@ -1,10 +1,12 @@
 export const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const brandMark = () => '<span class="brand-mark dill-mark"><img src="assets/dill-mark.svg" alt="" width="42" height="42"></span>';
 const paths = {
   court: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16M3 12h18M3 8h18M3 16h18"/>',
   trophy: '<path d="M8 3h8v5a4 4 0 0 1-8 0V3ZM8 5H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4M12 12v6m-4 3h8m-6-3h4"/>',
   people: '<circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5v2"/>',
   bolt: '<path d="m13 2-9 12h7l-1 8 10-12h-8l1-8Z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
   settings: '<path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8ZM10 2h4l1 3 3 1 3 2-1 4 1 4-3 2-3 1-1 3h-4l-1-3-3-1-3-2 1-4-1-4 3-2 3-1 1-3Z"/>',
   qr: '<path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v2h-2zm4 0h2v6h-4v-2h-2m-3-7v3m0 4v3M3 12h6"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/>',
@@ -19,19 +21,75 @@ const paths = {
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 2v6M17 2v6M3 11h18"/>',
   logout: '<path d="M9 3H4v18h5m6-14 5 5-5 5m-7-5h12"/>',
   refresh: '<path d="M20 7a9 9 0 1 0 1 9M20 2v6h-6"/>',
+  arrow: '<path d="M7 17 17 7M7 7h10v10"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  file: '<path d="M13 3H5v18h14V9l-6-6Zm0 0v6h6M8 13h8M8 17h6"/>',
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+  layout: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M9 10h12"/>',
+  home: '<path d="m3 10 9-7 9 7M5 9v12h14V9M9 21v-7h6v7"/>',
+  bracket: '<path d="M4 4h5v6h5m-10 4h5v-4m5 0v4h6m-6 0v6h-5m0-2v4"/>',
+  flag: '<path d="M5 21V4m0 1c4-4 9 3 14-1v10c-5 4-10-3-14 1"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a8 8 0 0 1 16 0v1"/>',
+  expand: '<path d="M9 4H4v5m11-5h5v5m0 6v5h-5m-11-5v5h5"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  'chevron-right': '<path d="m10 6 6 6-6 6"/>',
+  'chevron-left': '<path d="m14 6-6 6 6 6"/>',
+  eye: '<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>',
+  'eye-off': '<path d="m3 3 18 18M10 6a11 11 0 0 1 2 0c6 0 10 6 10 6a18 18 0 0 1-3 3M6 7a21 21 0 0 0-4 5s4 6 10 6a10 10 0 0 0 4-1"/>',
   ball: '<circle cx="12" cy="12" r="9"/><circle cx="9" cy="8" r="1"/><circle cx="16" cy="9" r="1"/><circle cx="13" cy="15" r="1"/><circle cx="6" cy="14" r="1"/>'
 };
 export const icon = name => `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.court}</svg>`;
 export const initials = name => escapeHTML(String(name).split(/\s+/).slice(0, 2).map(n => n[0]).join(''));
 export const button = (label, action, attrs = '', style = '') => `<button type="button" class="btn ${style}" data-action="${action}" ${attrs}>${label}</button>`;
+
 export function picker(name, label, items, selected = '', hint = '') {
   const options = items.map(item => typeof item === 'string' ? { value: item, label: item } : item);
-  const chosen = options.find(i => String(i.value) === String(selected)) || options[0];
+  const selectedIndex = options.findIndex(option => String(option.value) === String(selected));
+  const currentIndex = selectedIndex < 0 ? 0 : selectedIndex;
+  const chosen = options[currentIndex];
   const id = `pick-${name}`;
-  return `<div class="field"><label id="${id}-label">${escapeHTML(label)}</label><div class="picker"><input type="hidden" name="${name}" value="${escapeHTML(chosen?.value ?? '')}"><button class="picker-trigger" type="button" aria-labelledby="${id}-label ${id}-value" aria-haspopup="listbox" aria-expanded="false"><span id="${id}-value">${escapeHTML(chosen?.label ?? 'Choose…')}</span>${icon('chevron')}</button><div class="picker-list" role="listbox" aria-labelledby="${id}-label" hidden>${options.map(i => `<button type="button" role="option" tabindex="-1" aria-selected="${String(i.value) === String(chosen?.value)}" data-value="${escapeHTML(i.value)}">${escapeHTML(i.label)}</button>`).join('')}</div></div>${hint ? `<small>${escapeHTML(hint)}</small>` : ''}</div>`;
+  const glyphs = {
+    format:'bracket', division:'trophy', skill:'bolt', courtId:'court', openSize:'court',
+    matching:'people', poolFilter:'layers', roundFilter:'flag', serving:'ball',
+    existing:'user', existingPartner:'people', first:'user', second:'people',
+    outgoingId:'user', replacementId:'user', absent:'user', right0:'user', right1:'user',
+  };
+  return `
+    <div class="field picker-field">
+      <label id="${id}-label" for="${id}-trigger">${escapeHTML(label)}</label>
+      <div class="picker">
+        <input type="hidden" name="${name}" value="${escapeHTML(chosen?.value ?? '')}">
+        <button class="picker-trigger" id="${id}-trigger" type="button" aria-labelledby="${id}-label ${id}-value"
+          aria-haspopup="listbox" aria-controls="${id}-options" aria-expanded="false" ${chosen ? '' : 'disabled'}>
+          <span class="picker-glyph">${icon(glyphs[name] || 'layers')}</span>
+          <span class="picker-value" id="${id}-value">${escapeHTML(chosen?.label ?? 'No options available')}</span>
+          <span class="picker-caret">${icon('chevron')}</span>
+        </button>
+        <div class="picker-panel" popover="manual" hidden>
+          <div class="picker-panel-heading" aria-hidden="true">${escapeHTML(label)}</div>
+          ${options.length >= 8 ? `
+            <div class="picker-search">
+              ${icon('search')}<input type="search" aria-label="Search options for ${escapeHTML(label)}" placeholder="Search options" autocomplete="off">
+            </div>` : ''}
+          <div class="picker-list" id="${id}-options" role="listbox" aria-labelledby="${id}-label">
+            ${options.map((option, index) => `
+              <button type="button" role="option" tabindex="-1" aria-selected="${index === currentIndex}" data-value="${escapeHTML(option.value)}">
+                <span class="picker-option-copy"><span>${escapeHTML(option.label)}</span>${option.detail ? `<small>${escapeHTML(option.detail)}</small>` : ''}</span>
+                <span class="picker-check">${icon('check')}</span>
+              </button>`).join('')}
+          </div>
+          <div class="picker-empty" role="status" hidden>No matches. Try a different search.</div>
+        </div>
+      </div>
+      ${hint ? `<small>${escapeHTML(hint)}</small>` : ''}
+    </div>`;
 }
 export function field(name, label, type = 'text', value = '', extra = '') {
-  return `<div class="field"><label for="field-${name}">${label}</label><input id="field-${name}" name="${name}" type="${type}" value="${escapeHTML(value)}" ${extra}></div>`;
+  const input = `<input id="field-${name}" name="${name}" type="${type}" value="${escapeHTML(value)}" ${extra}>`;
+  const control = type === 'password' ? `<div class="password-control">${input}<button type="button" class="btn icon-btn quiet" data-password-toggle aria-label="Show password" aria-controls="field-${name}">${icon('eye')}</button></div>` : input;
+  return `<div class="field"><label for="field-${name}">${escapeHTML(label)}</label>${control}</div>`;
 }
 export function stepper(name, label, value, min = 0, max = 99) {
   return `<div class="field"><label for="field-${name}">${escapeHTML(label)}</label><div class="stepper"><button type="button" data-step="-1" aria-label="Decrease ${escapeHTML(label)}">−</button><input name="${name}" id="field-${name}" type="number" inputmode="numeric" min="${min}" max="${max}" value="${value}"><button type="button" data-step="1" aria-label="Increase ${escapeHTML(label)}">+</button></div></div>`;
@@ -42,35 +100,189 @@ export function contrastText(hex) {
   const l = rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
   return (l + .05) / .05 >= 1.05 / (l + .05) ? '#000000' : '#ffffff';
 }
-export function setupComponents(root = document) {
+function setupPickers(root) {
+  let openPicker = null;
+  const visibleOptions = picker => [...picker.querySelectorAll('.picker-list [role="option"]:not([hidden])')];
+
+  function filter(picker, query) {
+    const term = query.trim().toLocaleLowerCase();
+    for (const option of picker.querySelectorAll('[role="option"]')) {
+      option.hidden = !option.textContent.toLocaleLowerCase().includes(term);
+    }
+    picker.querySelector('.picker-empty').hidden = visibleOptions(picker).length > 0;
+    picker.querySelector('.picker-list').scrollTop = 0;
+  }
+
+  function closePicker(restoreFocus = false) {
+    if (!openPicker) return;
+    const picker = openPicker;
+    openPicker = null;
+    const trigger = picker.querySelector('.picker-trigger');
+    const panel = picker.querySelector('.picker-panel');
+    trigger.setAttribute('aria-expanded', 'false');
+    if (panel.isConnected && typeof panel.hidePopover === 'function' && panel.matches(':popover-open')) panel.hidePopover();
+    panel.hidden = true;
+    if (restoreFocus) trigger.focus({preventScroll:true});
+  }
+
+  function positionPanel() {
+    if (!openPicker) return;
+    const trigger = openPicker.querySelector('.picker-trigger');
+    const panel = openPicker.querySelector('.picker-panel');
+    const rect = trigger.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    const bottom = top + (viewport?.height ?? innerHeight);
+    if (!trigger.isConnected || rect.bottom < top || rect.top > bottom || !rect.width) {
+      closePicker();
+      return;
+    }
+    const edge = 10;
+    const gap = 6;
+    const above = Math.max(0, rect.top - top - edge - gap);
+    const below = Math.max(0, bottom - rect.bottom - edge - gap);
+    const usesTopLayer = typeof panel.showPopover === 'function';
+    if (usesTopLayer) {
+      const leftEdge = viewport?.offsetLeft ?? 0;
+      const usableWidth = (viewport?.width ?? innerWidth) - edge * 2;
+      const width = Math.min(usableWidth, Math.max(rect.width, 248));
+      const left = Math.max(leftEdge + edge, Math.min(rect.left, leftEdge + usableWidth + edge - width));
+      panel.style.width = `${width}px`;
+      panel.style.left = `${left}px`;
+    }
+    const list = panel.querySelector('.picker-list');
+    const desired = Math.min(350, panel.offsetHeight - list.clientHeight + list.scrollHeight);
+    const opensAbove = below < desired && above > below;
+    panel.dataset.placement = opensAbove ? 'above' : 'below';
+    panel.style.setProperty('--picker-room', `${Math.max(60, Math.min(350, opensAbove ? above : below))}px`);
+    if (usesTopLayer) {
+      const y = opensAbove ? rect.top - gap - panel.offsetHeight : rect.bottom + gap;
+      panel.style.top = `${Math.max(top + edge, y)}px`;
+    }
+  }
+
+  function focusOption(option) {
+    if (!option) return;
+    const list = option.closest('.picker-list');
+    option.focus({preventScroll:true});
+    const offset = option.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    if (offset < 0) list.scrollTop += offset;
+    else if (offset + option.offsetHeight > list.clientHeight) list.scrollTop += offset + option.offsetHeight - list.clientHeight;
+  }
+
+  function open(picker, key) {
+    if (openPicker === picker) return;
+    closePicker();
+    openPicker = picker;
+    const panel = picker.querySelector('.picker-panel');
+    const search = panel.querySelector('input[type="search"]');
+    if (search) search.value = '';
+    filter(picker, '');
+    picker.querySelector('.picker-trigger').setAttribute('aria-expanded', 'true');
+    panel.hidden = false;
+    panel.showPopover?.();
+    positionPanel();
+    const options = visibleOptions(picker);
+    if (key === 'Home' || key === 'ArrowDown') focusOption(options[0]);
+    else if (key === 'End' || key === 'ArrowUp') focusOption(options.at(-1));
+    else if (search && !matchMedia('(pointer: coarse)').matches) search.focus({preventScroll:true});
+    else focusOption(options.find(option => option.getAttribute('aria-selected') === 'true'));
+  }
+
+  function select(picker, option) {
+    const input = picker.querySelector('input[type="hidden"]');
+    const trigger = picker.querySelector('.picker-trigger');
+    input.value = option.dataset.value;
+    picker.querySelector('.picker-value').textContent = option.querySelector('.picker-option-copy > span').textContent;
+    for (const row of picker.querySelectorAll('[role="option"]')) row.setAttribute('aria-selected', String(row === option));
+    closePicker(true);
+    input.dispatchEvent(new Event('change', {bubbles:true}));
+    // Changing a filter can replace the field synchronously.
+    if (!trigger.isConnected) document.getElementById(trigger.id)?.focus({preventScroll:true});
+  }
+
+  root.addEventListener('pointerdown', event => {
+    if (openPicker && !openPicker.contains(event.target)) closePicker();
+  });
+  root.addEventListener('focusout', event => {
+    if (openPicker?.contains(event.target) && event.relatedTarget && !openPicker.contains(event.relatedTarget)) closePicker();
+  });
+  root.addEventListener('close', event => {
+    if (openPicker && event.target.contains(openPicker)) closePicker();
+  }, true);
   root.addEventListener('click', event => {
     const trigger = event.target.closest('.picker-trigger');
-    if (trigger) {
-      const list = trigger.nextElementSibling, wasOpen = !list.hidden;
-      root.querySelectorAll('.picker-list').forEach(l => { l.hidden = true; l.previousElementSibling.setAttribute('aria-expanded', 'false'); });
-      list.hidden = wasOpen; trigger.setAttribute('aria-expanded', String(!wasOpen));
-      if (!wasOpen) list.querySelector('[aria-selected="true"]')?.focus(); return;
+    if (trigger && !trigger.disabled) {
+      const picker = trigger.closest('.picker');
+      if (openPicker === picker) closePicker(true);
+      else open(picker);
+      return;
     }
-    const option = event.target.closest('[role="option"]');
-    if (option) {
-      const pick = option.closest('.picker'); pick.querySelector('input').value = option.dataset.value;
-      pick.querySelector('.picker-trigger span').textContent = option.textContent;
-      pick.querySelectorAll('[role="option"]').forEach(o => o.setAttribute('aria-selected', String(o === option)));
-      option.parentElement.hidden = true; const btn = pick.querySelector('.picker-trigger'); btn.setAttribute('aria-expanded', 'false'); btn.focus();
-      pick.querySelector('input').dispatchEvent(new Event('change', { bubbles: true })); return;
+    const option = event.target.closest('.picker-list [role="option"]');
+    if (option && openPicker?.contains(option)) select(openPicker, option);
+  });
+  root.addEventListener('input', event => {
+    if (openPicker && event.target.matches('.picker-search input') && openPicker.contains(event.target)) {
+      filter(openPicker, event.target.value);
+      positionPanel();
+    }
+  });
+  root.addEventListener('keydown', event => {
+    const picker = event.target.closest('.picker');
+    if (!picker) return;
+    const trigger = picker.querySelector('.picker-trigger');
+    if (trigger.disabled) return;
+    const {key} = event;
+    const searching = event.target.matches('.picker-search input');
+    if (key === 'Escape' && openPicker === picker) {
+      event.preventDefault();
+      event.stopPropagation();
+      closePicker(true);
+      return;
+    }
+    if (searching && key === 'Enter') {
+      event.preventDefault();
+      const options = visibleOptions(picker);
+      if (options.length === 1) select(picker, options[0]);
+      else focusOption(options[0]);
+      return;
+    }
+    const arrow = key === 'ArrowDown' || key === 'ArrowUp';
+    if (!arrow && (searching || !['Home', 'End'].includes(key))) return;
+    event.preventDefault();
+    if (openPicker !== picker) {
+      open(picker, key);
+      return;
+    }
+    const options = visibleOptions(picker);
+    if (!options.length) return;
+    const index = options.indexOf(document.activeElement);
+    if (key === 'Home') focusOption(options[0]);
+    else if (key === 'End') focusOption(options.at(-1));
+    else if (index === -1) focusOption(key === 'ArrowDown' ? options[0] : options.at(-1));
+    else focusOption(options[(index + (key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]);
+  });
+  window.addEventListener('resize', positionPanel);
+  window.addEventListener('scroll', event => {
+    if (openPicker && !(event.target instanceof Node && openPicker.contains(event.target))) positionPanel();
+  }, true);
+  window.visualViewport?.addEventListener('resize', positionPanel);
+}
+
+export function setupComponents(root = document) {
+  setupPickers(root);
+  root.addEventListener('click', event => {
+    const password = event.target.closest('[data-password-toggle]');
+    if (password) {
+      const input = password.previousElementSibling;
+      const reveal = input.type === 'password';
+      input.type = reveal ? 'text' : 'password';
+      password.setAttribute('aria-label', reveal ? 'Hide password' : 'Show password');
+      password.innerHTML = icon(reveal ? 'eye-off' : 'eye');
+      return;
     }
     const step = event.target.closest('[data-step]');
     if (step) { const input = step.parentElement.querySelector('input'); const n = Number(input.value) + Number(step.dataset.step); input.value = Math.min(Number(input.max), Math.max(Number(input.min), n)); input.dispatchEvent(new Event('input', { bubbles: true })); }
-    if (!event.target.closest('.picker')) root.querySelectorAll('.picker-list').forEach(l => { l.hidden = true; l.previousElementSibling.setAttribute('aria-expanded', 'false'); });
-  });
-  root.addEventListener('keydown', event => {
-    const pick = event.target.closest('.picker'); if (!pick) return;
-    const list = pick.querySelector('.picker-list'), opts = [...list.children], idx = opts.indexOf(document.activeElement);
-    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault(); list.hidden = false; pick.querySelector('.picker-trigger').setAttribute('aria-expanded', 'true');
-      opts[event.key === 'Home' ? 0 : event.key === 'End' ? opts.length - 1 : (idx + (event.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length]?.focus();
-    }
-    if (event.key === 'Escape' && !list.hidden) { event.preventDefault(); event.stopPropagation(); list.hidden = true; pick.querySelector('.picker-trigger').setAttribute('aria-expanded', 'false'); pick.querySelector('.picker-trigger').focus(); }
   });
 }
 
