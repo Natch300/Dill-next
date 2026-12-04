@@ -373,6 +373,15 @@
   background: #eef3fa;
   border-radius: 0 0 16px 16px;
 }
+.court-check-in-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.court-check-in-tools .btn {
+  white-space: nowrap;
+}
 
 .court-check-in-bar .btn,
 .court-line-link {

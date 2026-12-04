@@ -5,6 +5,8 @@ import {emptyState,dispatch,modes,retireLegacyModes} from './engine.js';
 import {courtCheckIn} from './court-queues.js';
 import {PLATFORM_KEY,SESSION_KEY,clubStorageKey,memberRole} from './platform-domain.js';
 const INVITES='jn-day-invites';
+const LIVE='Live · connected';
+const scoringCommands=new Set(['start-score','rally','undo','save-result']);
 
 function inviteScope(record){
   if(!record.court_id)return null;
@@ -19,7 +21,7 @@ function verifyCourtScope(state,scope,sessionId){
 }
 
 export class ClubStore extends EventTarget{
-  constructor(){super();const p=new URLSearchParams(location.search);this.live=p.has('session')||(p.has('invite')&&p.get('live')==='1')||(p.has('club')&&isLiveMode(p));this.token=p.get('invite');this.clubId=p.get('session')||p.get('club')||config.clubId;this.platformClub=p.has('club');this.storageKey=this.platformClub?clubStorageKey(this.clubId):OFFLINE_KEY;this.role='visitor';this.state=emptyState();this.version=0;this.status='Loading';this.pending=false;this.userId=null;this.courtScope=null;}
+  constructor(){super();const p=new URLSearchParams(location.search);this.staffToken=p.get('score');this.live=p.has('score')||p.has('session')||(p.has('invite')&&p.get('live')==='1')||(p.has('club')&&isLiveMode(p));this.token=p.get('invite');this.clubId=p.get('session')||p.get('club')||config.clubId;this.platformClub=p.has('club');this.storageKey=this.platformClub?clubStorageKey(this.clubId):OFFLINE_KEY;this.role=p.has('score')?'scorer':'visitor';this.state=emptyState();this.version=0;this.status='Loading';this.pending=false;this.userId=null;this.courtScope=null;this.staffBoard=null;this.staffError='';}
   notify(){this.dispatchEvent(new Event('change'));}
   async rpc(name,args){const{data,error}=await this.client.rpc(name,args);if(error)throw new Error(error.message);return data;}
   localAccess(){
@@ -39,6 +41,7 @@ export class ClubStore extends EventTarget{
     const db=JSON.parse(localStorage.getItem(PLATFORM_KEY)||'{}'),user=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null');this.userId=user?.id;this.clubRole=db.members?memberRole(db,this.clubId,this.userId):null;this.role=['owner','vice'].includes(this.clubRole)?'organizer':this.clubRole==='member'?'member':'visitor';
   }
   async init(){
+    if(this.role==='scorer'){await this.initStaffScoring();return;}
     if(!this.live){this.localAccess();if(!this.platformClub){const prepare=()=>{if(localStorage.getItem(OFFLINE_KEY))return;const legacy=JSON.parse(localStorage.getItem(LEGACY_KEY)||'null');localStorage.setItem(OFFLINE_KEY,JSON.stringify({state:legacy?migrateOfflineState(legacy.state):emptyOfflineState(),version:1}));};if(navigator.locks)await navigator.locks.request(OFFLINE_KEY,prepare);else prepare();}await this.refresh();window.addEventListener('storage',e=>{if([this.storageKey,PLATFORM_KEY,INVITES,'dill-next-active-play'].includes(e.key))this.refresh().catch(e=>this.offline(e));});document.addEventListener('visibilitychange',()=>{if(!document.hidden)this.refresh().catch(e=>this.offline(e));});return;}
     const{createClient}=await import('../vendor/supabase.js');this.client=createClient(config.supabaseUrl,config.supabaseKey,{auth:{storageKey:'dill-next-play-auth'}});
     const{data:{session}}=await this.client.auth.getSession();this.userId=session?.user.id||null;
@@ -83,10 +86,120 @@ export class ClubStore extends EventTarget{
     this.status='Live · connected';this.notify();
   }
   async localWrite(transform){const save=()=>{const saved=JSON.parse(localStorage.getItem(this.storageKey));if(!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+saved.state.session.id))throw new Error('This session now uses phone check-in. Reopen Open Play to continue.');const next=transform(saved);localStorage.setItem(this.storageKey,JSON.stringify(next));this.state=next.state;this.version=next.version;};if(navigator.locks)await navigator.locks.request(this.storageKey,save);else save();this.notify();}
+  async initStaffScoring(){
+    if(!this.staffToken){this.staffUnavailable();return;}
+    const {createClient}=await import('../vendor/supabase.js');
+    this.client=createClient(config.supabaseUrl,config.supabaseKey,{auth:{storageKey:'dill-next-play-auth'}});
+    const {data:{session},error}=await this.client.auth.getSession();
+    if(error)throw error;
+    if(!session){
+      const {error:signInError}=await this.client.auth.signInAnonymously();
+      if(signInError)throw signInError;
+    }
+    await this.refreshStaffScoring();
+    if(this.staffError)return;
+    const refresh=()=>{if(!document.hidden)void this.refreshStaffScoring();};
+    window.addEventListener('online',refresh);
+    document.addEventListener('visibilitychange',refresh);
+    this.poll=setInterval(refresh,2500);
+  }
+  staffUnavailable(){
+    this.staffBoard=null;
+    this.staffError='Scoring link unavailable';
+    this.status='Scoring link unavailable';
+    clearInterval(this.poll);
+    this.notify();
+  }
+  setStaffBoard(board){
+    const updated=this.staffBoard?.revision!==board.revision||this.status!==LIVE;
+    this.staffBoard=board;
+    this.state.courts=[board.court];
+    this.state.matches=[board.match];
+    this.state.players=board.players;
+    this.status=LIVE;
+    if(board.match.status==='final')clearInterval(this.poll);
+    if(updated)this.notify();
+  }
+  async refreshStaffScoring(){
+    if(this.pending||this.staffReading||this.staffError||this.staffBoard?.match.status==='final')return;
+    const sequence=this.staffSequence;
+    this.staffReading=(async()=>{
+      try {
+        const board=await this.rpc('read_open_score',{p_token:this.staffToken});
+        if(sequence===this.staffSequence)this.setStaffBoard(board);
+      }catch(error){
+        if(sequence!==this.staffSequence)return;
+        if(/expired|no longer active|revoked/i.test(error.message))this.staffUnavailable();
+        else if(this.status!=='Reconnecting · changes paused'){
+          this.status='Reconnecting · changes paused';
+          this.notify();
+        }
+      }
+    })();
+    try{await this.staffReading;}finally{this.staffReading=null;}
+  }
+  async scoreForStaff(command,payload){
+    if(!scoringCommands.has(command)||payload.matchId!==this.staffBoard?.match.id)throw new Error('This link only scores its assigned game.');
+    if(this.pending)throw new Error('Wait for the previous rally to save.');
+    if(this.status!==LIVE)throw new Error('Reconnect before making changes.');
+    const revision=this.staffBoard.revision;
+    const data=command==='start-score'?{serving:payload.serving,right:payload.right}:command==='rally'?{side:payload.side}:{};
+    this.pending=true;
+    this.staffSequence=(this.staffSequence||0)+1;
+    let retry=false;
+    try{
+      this.setStaffBoard(await this.rpc('score_open_match',{p_token:this.staffToken,p_expected:revision,p_action:command,p_data:data}));
+    }catch(error){
+      if(/expired|no longer active|revoked/i.test(error.message))this.staffUnavailable();
+      else if(/stale/i.test(error.message))retry=true;
+      else throw error;
+    }finally{this.pending=false;}
+    if(retry){
+      await this.staffReading;
+      await this.refreshStaffScoring();
+      throw new Error('Someone else updated this game. Review the score before trying again.');
+    }
+  }
+  async staffScoringInvite(matchId,revoke=false){
+    if(!this.live||this.role!=='organizer')throw new Error('Enable phone check-in to share staff scoring.');
+    return this.rpc(revoke?'revoke_open_score_invite':'create_open_score_invite',{p_club:this.clubId,p_match:matchId});
+  }
   async run(command,payload={}){
+    if(this.role==='scorer')return this.scoreForStaff(command,payload);
     if(!this.live)this.localAccess();if(this.role!=='organizer')throw new Error('Organizer access is required.');if(this.pending)throw new Error('Wait for the previous action to save.');if(this.live&&this.status!=='Live · connected')throw new Error('Reconnect before making changes.');this.pending=true;
-    try{const expected=this.version,next=dispatch(this.state,command,payload);if(this.live){const result=await this.rpc('commit_club',{p_club:this.clubId,p_expected:expected,p_payload:next,p_action:command});this.state=result.payload;this.version=result.version;this.notify();}else await this.localWrite(saved=>{if(saved.version!==expected)throw new Error('STALE');return{state:next,version:expected+1};});return this.state;
-    }catch(error){if(error.message.includes('STALE')){await this.refresh();throw new Error('Another organizer changed this club. Current courts and scores are shown; review and retry.');}throw error;}finally{this.pending=false;}
+    try{
+      const expected=this.version,next=dispatch(this.state,command,payload);
+      if(this.live)await this.commitLive(command,payload,expected,next);
+      else await this.localWrite(saved=>{if(saved.version!==expected)throw new Error('STALE');return{state:next,version:expected+1};});
+      return this.state;
+    }catch(error){
+      if(/stale/i.test(error.message)){
+        await this.refresh();
+        throw new Error('Another scorer or organizer updated this session. Review the current score and try again.');
+      }
+      throw error;
+    }finally{this.pending=false;}
+  }
+  async commitLive(command,payload,expected,next){
+    const original=this.state.matches.find(match=>match.id===payload.matchId);
+    const court=this.state.courts.find(item=>item.id===original?.courtId);
+    const commit=(version,state)=>this.rpc('commit_club',{p_club:this.clubId,p_expected:version,p_payload:state,p_action:command});
+    let result;
+    try{result=await commit(expected,next);}
+    catch(error){
+      if(!/stale/i.test(error.message)||!original?.courtId||!scoringCommands.has(command))throw error;
+      // A change on another court must not interrupt a rally on this court.
+      await this.refresh();
+      const current=this.state.matches.find(match=>match.id===payload.matchId);
+      const currentCourt=this.state.courts.find(item=>item.id===current?.courtId);
+      if(JSON.stringify(current)!==JSON.stringify(original)||JSON.stringify(currentCourt)!==JSON.stringify(court))throw error;
+      result=await commit(this.version,dispatch(this.state,command,payload));
+    }
+    if(result.version>=this.version){
+      this.state=result.payload;
+      this.version=result.version;
+      this.notify();
+    }
   }
   async signIn(){location.href=`./${this.live?'?live=1':'?live=0'}#signin`;}
   async signOut(){if(this.client)await this.client.auth.signOut();else sessionStorage.removeItem(SESSION_KEY);location.href=`./${this.live?'?live=1':'?live=0'}`;}
@@ -189,8 +302,13 @@ export class ClubStore extends EventTarget{
         localStorage.setItem('dill-next-active-play',url);
       }
       const redirect=new URL(url,location.href);
-      redirect.searchParams.set('share','1');
-      if(scope){
+      if(scope?.scoreMatchId){
+        redirect.searchParams.set('shareScore',scope.scoreMatchId);
+        redirect.hash='open/courts';
+      }else{
+        redirect.searchParams.set('share','1');
+      }
+      if(scope?.courtId){
         redirect.searchParams.set('court',scope.courtId);
         redirect.searchParams.set('playMode',scope.mode);
         redirect.hash=scope.mode+'/courts';

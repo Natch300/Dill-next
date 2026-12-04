@@ -43,6 +43,12 @@ Open **Courts** in Open Play or Tournament. Each court card shows its check-in c
 
 Choose **Download print sign** after generating a QR. The portrait PNG includes the court or session name, scan instructions, and the expiry time. Print it using your print dialog’s fit-to-page setting and replace it when the code expires.
 
+### Open Play scoring
+
+On each Open Play court, choose **Scoring rules** to play to **11**, **15**, or **21**. Win by two always applies. At 10–10 in a game to 11, 11–10 is still in play and 12–10 can finish it. Changing the court target applies before scoring starts and leaves started games on their original target.
+
+After calling a group, open the court’s options and select **Share scoring link**. Staff can scan the QR or open the link on another device to start scoring, record rallies, undo, and save the result. The link covers only that game and expires after two hours, when the game is saved or released, or when you revoke it. Staff scoring on another device needs a shared online session and migration 008. You can still score locally on the organizer’s device.
+
 Each court has up to 16 Open Play places and 16 tournament check-ins, including paused, called, and playing participants. Partners use two places. A physical court can host one game at a time. Open Play keeps pairs in the selected queue. Tournament check-in records arrivals for the current event. Tournament registration, seeding, and match assignment happen in **Entrants** and **Matches**.
 
 Older check-ins and the general session QR use **Unassigned**. Use **Change court** to move a waiting player or pair. The court’s own queue only calls its own players. On **Courts**, a free court with an empty queue can also take an unassigned group. Check-in from another phone requires a shared session, a reachable website address, and the Supabase setup below.
@@ -86,7 +92,7 @@ Scoring settings affect games that have not started. Started and completed games
 **Check-in QR > Enable phone check-in** explicitly copies the current session to Supabase and creates a temporary anonymous organizer identity in this browser. It does not require a sign-in form, owner pass or membership approval.
 
 - Player check-in and read-only display links are separate, revocable and valid for 12 hours.
-- Players enter a name, level and optional partner. They can ready, pause/resume or leave their entry. Only the organizer controls teams, courts and scores.
+- Players enter a name, level and optional partner. They can ready, pause/resume or leave their entry. The organizer controls teams and courts, and can share scoring access for a single game with staff.
 - All devices need internet. Phones cannot open the computer's localhost URL; use the HTTPS deployment or a reachable network address.
 - Keep the organizer browser's site data. History accounts do not transfer organizer control. History and temporary play Auth use separate storage keys.
 - Existing local tabs reopen the shared session instead of continuing a separate queue. Starting a new session revokes its QR/display links.
@@ -110,6 +116,7 @@ No SQL is needed for one-device play. For shared check-in and history:
    - `supabase/migrations/005_court_queues.sql`
    - `supabase/migrations/006_called_open_play.sql`
    - `supabase/migrations/007_retire_extra_modes.sql`
+   - `supabase/migrations/008_open_court_scoring.sql`
 2. If the project already has migrations, apply the outstanding files in order. **007** retires Social Mixer and Challenge Court from shared sessions. It disables their QR codes, clears their queues, and frees courts from unfinished games while keeping completed match records. The seed files are optional.
 3. Enable **Anonymous Sign-Ins** in Authentication for temporary organizers and QR guests. Enable Email/Password for optional history accounts.
 4. Configure Auth site and allowed redirect URLs for your Vercel URL and `http://localhost:5173`. Email confirmation follows project settings.

@@ -3,6 +3,8 @@ import { uid, generateTournament, correctTournament, tournamentRules, validateTo
 import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, entryPlayers, queueEntries } from './court-queues.js';
 export const modes = { open: 'Open Play', tournament: 'Tournament' };
 export const skills = ['Beginner', 'Intermediate', 'Advanced'];
+export const openPlayTargets = [11, 15, 21];
+const defaultOpenTarget = openPlayTargets[0];
 const fail = message => { throw new Error(message); };
 function setThirdPlace(tournament, enabled) {
   if (typeof enabled !== 'boolean') fail('Choose whether to play a third-place match.');
@@ -37,6 +39,13 @@ export function retireLegacyModes(state) {
 }
 export const player = (s, id) => s.players.find(p => p.id === id);
 export const activeMatch = (s, court) => s.matches.find(m => m.id === court.matchId);
+export const openCourtTarget = court => court?.openTarget ?? defaultOpenTarget;
+export function openPlayRules(s, match) {
+  const court = s.courts.find(item => item.id === match.courtId);
+  // An old in-progress game's scoring state already contains its original target.
+  const target = match.rules?.target ?? match.scoring?.target ?? openCourtTarget(court);
+  return { target, margin: 2 };
+}
 const active = s => s.matches.filter(m => m.courtId && !['final', 'cancelled'].includes(m.status));
 export const busyPlayers = s => new Set(active(s).flatMap(m => m.sides.flatMap(e => e?.playerIds ?? [])));
 export function eligible(s, mode = 'open', courtId) {
@@ -340,8 +349,8 @@ export function dispatch(input, command, payload = {}) {
       if(m.mode==='tournament'&&m.status==='ready'&&!m.courtId&&p.courtId)assign(s,m,p.courtId);
       if (!m.courtId || !['called', 'assigned', 'playing'].includes(m.status)) fail('Assign a court first.');
       if (m.scoring) fail('Scoring has already started.');
-      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):{target:11,margin:2};
-      if(m.mode==='tournament')m.rules=rules;
+      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):openPlayRules(s,m);
+      m.rules=rules;
       const serving = Number(p.serving ?? m.firstServingSide ?? 0);
       if (![0, 1].includes(serving)) fail('Choose which side serves first.');
       m.scoring = startScore({ doubles: m.sides[0].playerIds.length === 2, serving, right: p.right || [0, 0], ...rules });
@@ -355,13 +364,14 @@ export function dispatch(input, command, payload = {}) {
       if (m.status === 'final' || m.status === 'cancelled' || m.status === 'bye') fail('This game is no longer active.');
       const result = p.withoutScore ? null : p.result || m.scoring?.points;
       if (!result && m.mode === 'tournament') fail('This mode requires a final score.');
-      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):{target:11,margin:2};
+      const rules=m.mode==='tournament'?tournamentRules(s.tournament,m,s.matches):openPlayRules(s,m);
       if (result && (!Array.isArray(result) || result.length !== 2 || !validResult(...result,rules.target,rules.margin))) fail(`Enter a valid final score: to ${rules.target}, win by ${rules.margin}.`);
       m.finished = new Date().toISOString();
       const playedCourtId = m.courtId;
       if (playedCourtId) m.playedCourtId = playedCourtId;
       release(s, m);
       if (m.mode === 'tournament') { correctTournament(s.tournament, s.matches, m, result); break; }
+      m.rules = rules;
       m.result = result; m.status = 'final'; m.winner = result ? m.sides[result[0] > result[1] ? 0 : 1].id : null;
       if (m.mode === 'open') {
         const ids = new Set(m.sides.flatMap(entryPlayers));
@@ -408,6 +418,14 @@ export function dispatch(input, command, payload = {}) {
     case 'court-status': {
       const c = s.courts.find(c => c.id === p.id); if (!c || c.matchId) fail('Finish or release this court first.');
       if (!['closed', 'available'].includes(p.status)) fail('Invalid court status.'); c.status = p.status; break;
+    }
+    case 'open-court-scoring': {
+      const court = s.courts.find(item => item.id === p.courtId);
+      if (!court) fail('Choose a court.');
+      const target = Number(p.target);
+      if (!openPlayTargets.includes(target)) fail('Choose a target of 11, 15, or 21 points.');
+      court.openTarget = target;
+      break;
     }
     case 'new-tournament': {
       if (active(s).some(m => m.mode === 'tournament')) fail('Release all tournament courts before starting a new event.');

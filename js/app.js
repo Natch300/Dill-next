@@ -1,7 +1,7 @@
 import {stageHistory} from './event-history.js';
 import { ClubStore } from './club-store.js';
 import { PairingBoard } from './pairing-board.js';
-import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries } from './engine.js';
+import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets } from './engine.js';
 import { COURT_CAPACITY, courtPlayerIds, courtCheckIn } from './court-queues.js';
 import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
@@ -16,10 +16,11 @@ let matchFiltersOpen=false, matchFiltersEvent=null;
 let routeCourtId = null;
 const s = () => store.state;
 const organizer = () => store.role === 'organizer';
+const staffInvites = new Map();
 const phoneLayout = window.matchMedia('(max-width: 650px), (max-width: 900px) and (pointer: coarse) and (max-height: 500px)');
 const pairingBoard=new PairingBoard({store,render,notify});
 const modeIcon = { open: 'court', tournament: 'trophy' };
-const gameRules=m=>m.mode==='tournament'?tournamentRules(s().tournament?.id===m.eventId?s().tournament:s().events.find(t=>t.id===m.eventId),m,s().matches):{target:11,margin:2};
+const gameRules=m=>m.mode==='tournament'?tournamentRules(s().tournament?.id===m.eventId?s().tournament:s().events.find(t=>t.id===m.eventId),m,s().matches):openPlayRules(s(),m);
 const stateLabel = { available: 'Available', called: 'Called', playing: 'In play', reserved: 'Reserved', closed: 'Closed', assigned: 'Assigned', final: 'Final', ready: 'Ready', waiting: 'Waiting', bye: 'Bye', void: 'Not needed', cancelled: 'Cancelled' };
 const badge = status => `<span class="badge ${status}">${esc(stateLabel[status] || status)}</span>`;
 const empty = (title, detail, action = '') => `<div class="empty">${icon('court')}<h3>${title}</h3><p>${detail}</p>${action}</div>`;
@@ -79,7 +80,7 @@ function renderHeader() {
   const display = mode === 'display' || store.role === 'display';
   const inWorkspace = organizer() && !display;
   const connected = store.live && store.status.startsWith('Live');
-  const connectionLabel = store.live ? (connected ? 'Shared session' : 'Reconnecting') : 'Saved on this device';
+  const connectionLabel = store.role==='scorer' ? (connected?'Staff scoring':store.staffError?'Link unavailable':'Connecting') : store.live ? (connected ? 'Shared session' : 'Reconnecting') : 'Saved on this device';
   const sidebar = document.querySelector('#workspace-sidebar');
   sidebar.hidden = !inWorkspace;
   sidebar.innerHTML = inWorkspace ? `
@@ -204,6 +205,7 @@ function render() {
   document.documentElement.style.setProperty('--accent', s().settings.accent);
   document.documentElement.style.setProperty('--on-accent', contrastText(s().settings.accent));
   renderHeader();
+  if(store.role==='scorer'){renderStaffScoring();return;}
   const dock=document.querySelector('#mobile-nav');
   updateDockOffset(dock);
   shellObserver.observe(dock);
@@ -380,6 +382,7 @@ function courtActions(court, match) {
     <details>
       <summary aria-label="Options for ${esc(court.name)}">${icon('more')}</summary>
       <div class="court-action-menu">
+        ${match.mode==='open'?btn('Share scoring link','share-staff-score',matchId,'quiet full'):''}
         ${btn('Report final score','report',matchId,'quiet full')}
         ${match.mode==='open'?btn('Finish without score','finish-without',matchId,'quiet full'):''}
         ${btn('Release / cancel call','release',matchId,'quiet full')}
@@ -403,7 +406,10 @@ function courtCard(court,display=false) {
       <a class="court-line-link" href="${courtQueueHash(mode,court.id)}" aria-label="${esc(court.name)} ${mode==='tournament'?'check-in':'queue'}, ${count} of ${COURT_CAPACITY} players">
         ${icon('people')} <span>${mode==='tournament'?'Check-in':'Queue'} <strong>${count}/${COURT_CAPACITY}</strong></span>
       </a>
-      ${btn(icon('qr')+' QR','share',`data-court="${court.id}" aria-label="Check-in QR for ${esc(court.name)}" ${court.status==='closed'||mode==='tournament'&&!s().tournament?'disabled':''}`,'quiet small')}
+      <div class="court-check-in-tools">
+        ${mode==='open'?btn(icon('settings')+` To ${match?.mode==='open'?gameRules(match).target:openCourtTarget(court)}`,'open-court-scoring',`data-id="${court.id}" aria-label="Scoring rules for ${esc(court.name)}"`,'quiet small'):''}
+        ${btn(icon('qr')+' QR','share',`data-court="${court.id}" aria-label="Check-in QR for ${esc(court.name)}" ${court.status==='closed'||mode==='tournament'&&!s().tournament?'disabled':''}`,'quiet small')}
+      </div>
     </div>`:''}
   </article>`;
 }
@@ -1055,19 +1061,71 @@ function removeQueuePlayerSheet(id){
     <p class="muted">Their partner keeps their place as a solo entry.</p>
   `,'Remove player');
 }
-function scoreSheet(id) {
-  const m=s().matches.find(m=>m.id===id);if(!m.courtId&&!s().courts.some(c=>c.status==='available')){notify('No free court. Finish or release a game, or report a final score.',true);return;}if(m.scoring){openSheet('Live scoring','');scoringId=id;renderScoring(id);return;}
-  formSheet('Start the game','start-score-form',`<input type="hidden" name="matchId" value="${id}"><p class="muted">Choose first service. The team cards stay in place throughout the game.</p>${!m.courtId?picker('courtId','Available court',s().courts.filter(c=>c.status==='available').map(c=>({value:c.id,label:c.name}))):''}<p class="callout">To ${gameRules(m).target} points, win by ${gameRules(m).margin}.</p>${picker('serving','First serving side',m.sides.map((e,i)=>({value:i,label:e.name})),m.firstServingSide??0)}${m.sides[0].playerIds.length===2?m.sides.map((side,i)=>picker('right'+i,`${side.name} · starts on right`,side.playerIds.map((id,j)=>({value:j,label:player(s(),id)?.name})),0)).join(''):''}<div class="callout">Starting call: ${m.sides[0].playerIds.length===2?'0–0–2':'0–0'}. Traditional side-out scoring.</div>`,'Start scoring');
+function startScoreFields(match) {
+  const {target,margin}=gameRules(match);
+  const doubles=match.sides[0].playerIds.length===2;
+  return `
+    <input type="hidden" name="matchId" value="${match.id}">
+    <p class="callout">To ${target} points, win by ${margin}. Only the serving side scores.</p>
+    ${!match.courtId?picker('courtId','Available court',s().courts.filter(court=>court.status==='available').map(court=>({value:court.id,label:court.name}))):''}
+    ${picker('serving','First serving side',match.sides.map((side,index)=>({value:index,label:side.name})),match.firstServingSide??0)}
+    ${doubles?match.sides.map((side,index)=>picker('right'+index,`${side.name} · starts on right`,side.playerIds.map((id,position)=>({value:position,label:player(s(),id)?.name||side.name})),0)).join(''):''}
+    <p class="muted">Starting call ${doubles?'0–0–2':'0–0'}.</p>`;
 }
-function renderScoring(id) {
+function scoreSheet(id) {
+  const match=s().matches.find(game=>game.id===id);
+  if(!match)return;
+  if(!match.courtId&&!s().courts.some(court=>court.status==='available')){notify('No free court. Finish or release a game, or report a final score.',true);return;}
+  if(match.scoring){openSheet('Live scoring','');scoringId=id;renderScoring(id);return;}
+  formSheet('Start the game','start-score-form',startScoreFields(match),'Start scoring');
+}
+function renderStaffScoring(){
+  const board=store.staffBoard;
+  if(store.staffError||!board){
+    main.innerHTML=store.staffError
+      ? '<section class="welcome"><h1>Scoring link unavailable</h1><p>Ask the organizer for the current game’s scoring link.</p></section>'
+      : '<section class="welcome"><h1>Connecting to staff scoring</h1><p>Keep this page open to connect to your court.</p></section>';
+    return;
+  }
+  const {court,match}=board;
+  if(match.status==='final'){
+    main.innerHTML=`<section class="panel staff-score-page staff-score-final">
+      <span class="eyebrow">${esc(court.name)} · Open Play</span>
+      <h1>Result saved</h1>
+      <div class="staff-final-sides">${match.sides.map((side,index)=>`<div><strong>${esc(side.name)}</strong><span>${match.result[index]}</span></div>`).join('')}</div>
+      <p>Share the next game’s scoring link to score again.</p>
+    </section>`;
+    return;
+  }
+  if(match.scoring){
+    if(!main.querySelector('.staff-score-page.wide-scorer'))main.innerHTML='<section class="staff-score-page scoring-sheet wide-scorer"></section>';
+    renderScoring(match.id,main.querySelector('.staff-score-page'),true);
+    return;
+  }
+  main.innerHTML=`<section class="panel staff-score-page">
+    <span class="eyebrow">${esc(court.name)} · Open Play</span>
+    <h1>Staff scoring</h1>
+    <form id="start-score-form" class="staff-start-form">
+      ${startScoreFields(match)}
+      <p class="form-error" role="alert"></p>
+      <button type="submit" class="btn primary full" ${store.status.startsWith('Live')?'':'disabled'}>Start scoring</button>
+    </form>
+  </section>`;
+}
+function renderScoring(id, container=dialog.querySelector('#sheet-content'), staff=false) {
   const match = s().matches.find(game => game.id === id);
-  if (!match?.scoring) return;
+  if (!match?.scoring) {
+    if(!staff&&dialog.open)closeSheet();
+    return;
+  }
   const score = match.scoring;
   const court = s().courts.find(item => item.id === match.courtId);
   const servingPlayer = player(s(), match.sides[score.serving].playerIds[score.serverIndex]);
   const complete = score.winner !== null;
   const { action: lastAction, side: lastSide } = document.activeElement?.dataset || {};
-  const scoreStatus = complete ? 'Game complete' : gamePoint(score) ? 'Game point' : 'Score call';
+  const extended=match.mode==='open'&&Math.min(...score.points)>=score.target-score.margin+1;
+  const available=!staff||store.status.startsWith('Live');
+  const scoreStatus = complete ? 'Game complete' : gamePoint(score) ? 'Game point' : extended ? 'Win by two' : 'Score call';
   const rallyPads = match.sides.map((side, index) => {
     const serving = index === score.serving && !complete;
     return btn(`
@@ -1075,17 +1133,17 @@ function renderScoring(id) {
       <span class="score-pad-name">${esc(side.name)}</span>
       <strong class="score-pad-points">${score.points[index]}</strong>
       <span class="score-pad-hint">${icon(complete ? 'check' : 'plus')} ${complete ? (index === score.winner ? 'Winner' : 'Final score') : 'Won the rally'}</span>`,
-      'rally', `data-id="${id}" data-side="${index}" aria-label="${esc(side.name)} won the rally" ${complete ? 'disabled' : ''}`,
+      'rally', `data-id="${id}" data-side="${index}" aria-label="${esc(side.name)} won the rally" ${complete||!available ? 'disabled' : ''}`,
       `rally-btn score-pad side-${index} ${serving ? 'serving-side' : ''}`);
   }).join('');
-  dialog.className = 'scoring-sheet wide-scorer';
-  document.querySelector('#sheet-content').innerHTML = `
+  if(!staff)dialog.className = 'scoring-sheet wide-scorer';
+  container.innerHTML = `
     <div class="sheet-head">
       <div class="scorer-title"><span class="scorer-icon">${icon('bolt')}</span><div>
         <span class="eyebrow">${esc(court?.name || 'Game')} &middot; ${esc(modes[match.mode])}</span>
-        <h2 id="sheet-title">${complete ? 'Game complete' : 'Live scoring'}</h2>
+        <h2 id="sheet-title">${complete ? 'Game complete' : staff?'Staff scoring':'Live scoring'}</h2>
       </div></div>
-      ${btn(icon('close'), 'close', 'aria-label="Close scoring"', 'icon-btn quiet')}
+      ${staff?'':btn(icon('close'), 'close', 'aria-label="Close scoring"', 'icon-btn quiet')}
     </div>
     <div class="scorer-grid">
       <div class="score-call" aria-live="polite">
@@ -1098,19 +1156,73 @@ function renderScoring(id) {
         <p class="scoring-rule">${icon('ball')} ${complete ? 'Review the score before saving the result.' : 'Tap the side that won the rally.'} <span>To ${score.target}, win by ${score.margin}. Only the serving side scores.</span></p>
         <div class="rally-buttons">${rallyPads}</div>
         <div class="row between scorer-actions">
-          ${btn(icon('undo')+' Undo rally','undo',`data-id="${id}" ${score.history.length ? '' : 'disabled'}`,'secondary')}
-          ${complete ? btn('Save result','save-tracked',`data-id="${id}"`,'primary') : btn('Report final score','report',`data-id="${id}"`,'quiet')}
+          ${btn(icon('undo')+' Undo rally','undo',`data-id="${id}" ${score.history.length&&available ? '' : 'disabled'}`,'secondary')}
+          ${complete ? btn('Save result','save-tracked',`data-id="${id}" ${available?'':'disabled'}`,'primary') : staff?'':btn('Report final score','report',`data-id="${id}"`,'quiet')}
         </div>
         <p class="form-error" role="alert"></p>
-        <small class="muted">${score.history.length} rallies recorded. Closing keeps the score.</small>
+        <small class="muted">${available?`${score.history.length} rallies recorded.${staff?'':' Closing keeps the score.'}`:'Reconnecting. Scoring is paused.'}</small>
       </div>
     </div>`;
-  if(lastAction)dialog.querySelector(`[data-action="${lastAction}"]${lastSide!==undefined?`[data-side="${lastSide}"]`:''}`)?.focus({preventScroll:true});
+  if(lastAction)container.querySelector(`[data-action="${lastAction}"]${lastSide!==undefined?`[data-side="${lastSide}"]`:''}`)?.focus({preventScroll:true});
 }
 
 function reportSheet(id, edit=false) {
   const m=s().matches.find(m=>m.id===id),points=m.result||m.scoring?.points||[0,0];
   formSheet(edit?'Correct a result':'Report final score','report-form',`<input type="hidden" name="matchId" value="${id}"><input type="hidden" name="edit" value="${edit}"><div class="form-grid">${stepper('a',m.sides[0].name,points[0],0,999)}${stepper('b',m.sides[1].name,points[1],0,999)}</div><p class="muted">To ${gameRules(m).target}, win by ${gameRules(m).margin}. A final score ends at the first winning point.</p>${m.mode==='open'?'<label class="checkbox"><input type="checkbox" name="requeue" checked> Return players to the back of the queue</label>':''}${edit?'<p class="callout">If a later match has a court or a result, release its court or clear its result first.</p>':''}`,'Save result',edit?btn('Clear result','clear-result',`data-id="${id}"`,'quiet'):'' );
+}
+function openCourtScoringSheet(id){
+  const court=s().courts.find(item=>item.id===id);
+  if(!court)return;
+  const liveGame=activeMatch(s(),court);
+  const note=liveGame?.mode==='open'&&liveGame.scoring
+    ? `This game stays at ${gameRules(liveGame).target} points. Your choice applies to the next game.`
+    : 'Your choice applies to games that haven’t started scoring.';
+  formSheet(`Scoring rules · ${esc(court.name)}`,'open-court-scoring-form',`
+    <input type="hidden" name="courtId" value="${court.id}">
+    ${picker('target','Play to',openPlayTargets.map(target=>({value:target,label:`${target} points`})),openCourtTarget(court))}
+    <p class="callout"><strong>Win by two</strong><br>At 10–10 in a game to 11, play continues until one side leads by two.</p>
+    <p class="muted">${note}</p>`,'Save scoring rules');
+}
+async function shareStaffScoreSheet(id){
+  const match=s().matches.find(game=>game.id===id);
+  const court=s().courts.find(item=>item.id===match?.courtId&&item.matchId===id);
+  if(!court||match.mode!=='open')throw new Error('Call an Open Play group before sharing its score.');
+  openSheet(`Staff scoring · ${esc(court.name)}`,`<div class="sheet-form">
+    <p>Staff can score this game from a phone. This link covers only the current matchup and closes when the game ends or is released.</p>
+    ${store.live?'<div id="staff-qr-result" aria-live="polite"><p>Preparing scoring link…</p></div>':`
+      <p>Enable phone check-in to connect the staff phone to this session.</p>
+      ${btn('Enable phone check-in','enable-sharing',`data-score-match="${match.id}"`,'primary full')}`}
+    <p class="form-error" role="alert"></p>
+  </div>`);
+  if(store.live){
+    const result=dialog.querySelector('#staff-qr-result');
+    try{await renderStaffInvite(id,result);}catch(error){
+      if(dialog.open&&result.isConnected){
+        result.innerHTML=btn('Generate scoring link','regenerate-staff-score',`data-id="${id}"`,'primary full');
+        showError(error);
+      }
+    }
+  }
+}
+async function renderStaffInvite(id,result,replace=false){
+  let invite=staffInvites.get(id);
+  if(replace||!invite||Date.parse(invite.expires_at)<=Date.now()){
+    invite=await store.staffScoringInvite(id);
+    staffInvites.set(id,invite);
+  }
+  const url=new URL('club.html',location.href);
+  url.searchParams.set('score',invite.token);
+  const {toDataURL}=await import('../vendor/qrcode.js');
+  const qr=await toDataURL(url.href,{width:280,margin:4,color:{dark:'#101622',light:'#ffffff'}});
+  if(!dialog.open||!result.isConnected)return;
+  result.innerHTML=`<div class="qr-result">
+    <img src="${qr}" alt="QR code for staff scoring" width="280" height="280">
+    <label for="staff-scoring-link">Staff scoring link</label>
+    <input id="staff-scoring-link" readonly value="${esc(url.href)}">
+    <div class="qr-actions">${btn('Copy scoring link','copy-staff-score','','primary')}${btn('Revoke scoring link','revoke-staff-score',`data-id="${id}"`,'secondary')}</div>
+    <small>Expires ${formatDate(invite.expires_at)} PHT.</small>
+    ${['localhost','127.0.0.1'].includes(location.hostname)?'<p class="callout">Use the hosted website to open this link on a second phone.</p>':''}
+  </div>`;
 }
 async function shareSheet(scope=null){
   if(scope?.courtId){
@@ -1171,14 +1283,15 @@ document.addEventListener('click',async event=>{
     if(action==='save-history'){stageHistory(s());location.href='./#history';return;}
     if(action==='enable-sharing'){
       target.disabled=true;
-      await store.enableSharing(target.dataset.court?{courtId:target.dataset.court,mode:target.dataset.mode}:undefined);
+      await store.enableSharing(target.dataset.scoreMatch?{scoreMatchId:target.dataset.scoreMatch}:target.dataset.court?{courtId:target.dataset.court,mode:target.dataset.mode}:undefined);
       return;
     }
     if(action==='new-session'){openSheet('Start a new session?',`<div class="sheet-form"><p>The current players, queue, and games will be cleared on this device. Court settings are kept. Save a history snapshot first if you want to keep this event. Shared session links will be revoked.</p><div class="history-actions">${btn('Save event to my history','save-history','','secondary')}${btn('Start fresh','confirm-new-session','','primary')}${btn('Keep playing','close','','quiet')}</div><p class="form-error" role="alert"></p></div>`);return;}
     if(action==='confirm-new-session'){target.disabled=true;await store.newSession();return;}
     if(action==='signout'){await store.signOut();return;}
     if(action==='display'){if(store.role==='display')return;if(store.live)await shareSheet();else go('display');return;}
-    if(!organizer()&&!action.startsWith('guest-'))throw new Error('Organizer access is required.');
+    const staffAction=store.role==='scorer'&&['rally','undo','save-tracked'].includes(action);
+    if(!organizer()&&!staffAction&&!action.startsWith('guest-'))throw new Error('Organizer access is required.');
     if(action==='manage-courts'){manageCourtsSheet();return;}
     if(action==='settings'){settingsSheet();return;}
     if(action==='add-player'){addPlayerSheet(target.dataset.court||routeCourtId);return;}
@@ -1226,8 +1339,24 @@ document.addEventListener('click',async event=>{
     if(action==='clear-open-queue'){clearOpenQueueSheet(target.dataset.court||null);return;}
     if(action==='remove-queue-player'){removeQueuePlayerSheet(id);return;}
     if(action==='score'){scoreSheet(id);return;}
+    if(action==='open-court-scoring'){openCourtScoringSheet(id);return;}
+    if(action==='share-staff-score'){await shareStaffScoreSheet(id);return;}
+    if(action==='copy-staff-score'){await navigator.clipboard.writeText(dialog.querySelector('#staff-scoring-link').value);notify('Staff scoring link copied');return;}
+    if(action==='revoke-staff-score'){
+      target.disabled=true;
+      const result=dialog.querySelector('#staff-qr-result');
+      await store.staffScoringInvite(id,true);
+      staffInvites.delete(id);
+      if(dialog.open&&result.isConnected)result.innerHTML=`<p>Scoring access revoked.</p>${btn('Generate scoring link','regenerate-staff-score',`data-id="${id}"`,'primary full')}`;
+      return;
+    }
+    if(action==='regenerate-staff-score'){
+      target.disabled=true;
+      await renderStaffInvite(id,dialog.querySelector('#staff-qr-result'),true);
+      return;
+    }
     if(action==='rally'||action==='undo'){await doRun(action,{matchId:id,side:Number(target.dataset.side)});return;}
-    if(action==='save-tracked'){await doRun('save-result',{matchId:id},'Result saved');closeSheet();return;}
+    if(action==='save-tracked'){await doRun('save-result',{matchId:id},store.role==='scorer'?undefined:'Result saved');if(dialog.open)closeSheet();return;}
     if(action==='report'||action==='edit-score'){reportSheet(id,action==='edit-score');return;}
     if(action==='clear-result'){await doRun('edit-result',{matchId:id,result:null},'Result cleared');closeSheet();return;}
     if(action==='release'){confirmSheet('Release this court?','This cancels the call and returns players to their queue positions. Live scoring will be discarded.','confirm-release',`data-id="${id}"`);return;}
@@ -1278,7 +1407,7 @@ document.addEventListener('click',async event=>{
     }
     if(action==='download-qr-sign'){await downloadQrSign(target);return;}
     if(action==='copy-link'){await navigator.clipboard.writeText(document.querySelector('#invite-link').value);notify('Link copied');return;}
-    if(action==='revoke-invites'){await store.revokeInvites();notify('Session links revoked');closeSheet();return;}
+    if(action==='revoke-invites'){await store.revokeInvites();staffInvites.clear();notify('Session links revoked');closeSheet();return;}
     if(action==='guest-ready'){await store.guest('ready',{});notify('You’re ready');return;}
     if(action==='guest-pause'){await store.guest('toggle-pause',{});return;}
     if(action==='guest-leave'){await store.guest('leave',{});return;}
@@ -1317,6 +1446,7 @@ document.addEventListener('submit',async event=>{
       return;
     }
     if(form.id==='settings-form')await doRun('settings',data,'Settings saved');
+    if(form.id==='open-court-scoring-form')await doRun('open-court-scoring',{courtId:data.courtId,target:Number(data.target)},'Scoring rules saved');
     if(form.id==='tournament-scoring-form'){
       if(form.elements.playForThird)data.playForThird=data.playForThird==='true';
       await doRun('tournament-scoring',data,'Tournament settings saved');
@@ -1325,7 +1455,11 @@ document.addEventListener('submit',async event=>{
     if(form.id==='advance-playoffs-form'){await doRun('advance-playoffs',data,'Playoff bracket ready');bracketSection='Playoffs';round=1;poolFilter='all';roundFilter='all';go('tournament','bracket');}
     if(form.id==='event-form'){await doRun('new-tournament',{...data,confirm:!!data.confirm,playForThird:data.playForThird==='true'},'Tournament created');go('tournament','entries');}
     if(form.id==='register-form')await doRun('register-entrant',{name:data.name,playerIds:[data.first,data.second].filter(Boolean)},'Entrant registered');
-    if(form.id==='start-score-form'){await doRun('start-score',{matchId:data.matchId,courtId:data.courtId,serving:Number(data.serving),right:[Number(data.right0||0),Number(data.right1||0)]});scoringId=data.matchId;renderScoring(data.matchId);return;}
+    if(form.id==='start-score-form'){
+      await doRun('start-score',{matchId:data.matchId,courtId:data.courtId,serving:Number(data.serving),right:[Number(data.right0||0),Number(data.right1||0)]});
+      if(store.role!=='scorer'){scoringId=data.matchId;renderScoring(data.matchId);}
+      return;
+    }
     if(form.id==='report-form')await doRun(data.edit==='true'?'edit-result':'save-result',{matchId:data.matchId,result:[Number(data.a),Number(data.b)],requeue:!!data.requeue},'Result saved');
     if(form.id==='assign-form')await doRun('assign-match',{matchId:data.matchId,courtId:data.courtId},'Court assigned');
     if(form.id==='no-show-form')await doRun('cancel-match',{matchId:data.matchId,absentId:data.absent},'Call cancelled; no-show paused');
@@ -1341,7 +1475,12 @@ try {
   await store.init();
   readRoute();
   const url=new URL(location.href);
-  if(url.searchParams.has('share')&&organizer()){
+  if(url.searchParams.has('shareScore')&&organizer()){
+    const matchId=url.searchParams.get('shareScore');
+    url.searchParams.delete('shareScore');
+    history.replaceState(null,'',url);
+    await shareStaffScoreSheet(matchId).catch(error=>notify(error.message,true));
+  }else if(url.searchParams.has('share')&&organizer()){
     const courtId=url.searchParams.get('court');
     const kind=url.searchParams.get('playMode');
     for(const key of ['share','court','playMode'])url.searchParams.delete(key);
@@ -1350,7 +1489,9 @@ try {
   }
 }catch(error){
   store.status='Setup needed';renderHeader();
-  main.innerHTML=store.token&&/expired|retired|revoked/i.test(error.message)
+  main.innerHTML=store.role==='scorer'
+    ? `<section class="welcome"><h1>Couldn’t connect to staff scoring</h1><p>Check your connection and try again.</p>${btn('Try again','reload','','primary')}</section>`
+    : store.token&&/expired|retired|revoked/i.test(error.message)
     ? `<section class="welcome"><h1>This link is unavailable.</h1><p>Ask the organizer for a current Open Play or Tournament QR code.</p>${btn('Open Play on this device','demo','','primary')}</section>`
     : `<section class="welcome"><h1>Connect to your session.</h1><p class="error">${esc(error.message)}</p><p>This shared session is unavailable. Try again, or start Open Play on this device.</p>${btn('Try again','reload','','primary')}${btn('Open Play on this device','demo','','secondary')}</section>`;
   document.querySelector('[data-action="reload"]')?.addEventListener('click',()=>location.reload());

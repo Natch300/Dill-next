@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, queueEntries } from '../js/court-queues.js';
-import { clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, retireLegacyModes } from '../js/engine.js';
+import { clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, retireLegacyModes } from '../js/engine.js';
 
 function roster(count) {
   let state = emptyState();
@@ -142,6 +142,62 @@ test('a called singles match can swap ends and set first serve', () => {
   const game = state.matches.find(match => match.id === matchId);
   assert.deepEqual(game.sides.map(side => side.playerIds), [[b], [a]]);
   assert.equal(game.scoring.serving, 0);
+});
+
+test('Open Play targets are court-specific and match rules freeze when scoring starts', () => {
+  let state = dispatch(roster(4), 'settings', { openSize: 2 });
+  const [first, second] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  const configure = (current, courtId, target) => dispatch(current, 'open-court-scoring', { courtId, target });
+  assert.throws(() => configure(state, first, 13), /target/);
+  assert.throws(() => configure(state, 'missing', 15), /court/);
+  assert.deepEqual(state.courts.map(openCourtTarget), [11, 11, 11]);
+  for (const [court, players] of [[first, ids.slice(0, 2)], [second, ids.slice(2)]]) {
+    for (const id of players) state = checkIn(state, 'open', court, [id]);
+    state = dispatch(state, 'call-next', { courtId: court });
+  }
+  state = configure(state, first, '15');
+  state = configure(state, second, 21);
+  const [firstGame, secondGame] = state.matches;
+  assert.deepEqual(openPlayRules(state, firstGame), { target: 15, margin: 2 });
+  assert.deepEqual(openPlayRules(state, secondGame), { target: 21, margin: 2 });
+  state = dispatch(state, 'start-score', { matchId: firstGame.id });
+  state = configure(state, first, 11);
+  assert.deepEqual(state.matches[0].rules, { target: 15, margin: 2 });
+  assert.equal(state.matches[0].scoring.target, 15);
+  assert.throws(() => dispatch(state, 'save-result', { matchId: firstGame.id, result: [11, 9] }), /to 15/);
+  state = dispatch(state, 'save-result', { matchId: firstGame.id, result: [16, 14] });
+  assert.deepEqual(openPlayRules(state, state.matches[0]), { target: 15, margin: 2 });
+  assert.throws(() => dispatch(state, 'save-result', { matchId: secondGame.id, result: [21, 20] }), /win by 2/);
+  state = dispatch(state, 'save-result', { matchId: secondGame.id, result: [22, 20] });
+  assert.deepEqual(state.matches[1].rules, { target: 21, margin: 2 });
+  state = dispatch(state, 'call-next', { courtId: first });
+  assert.deepEqual(openPlayRules(state, state.matches.at(-1)), { target: 11, margin: 2 });
+});
+
+test('existing Open Play scoring plays on from 10–10 until a side leads by two', () => {
+  let state = dispatch(roster(2), 'settings', { openSize: 2 });
+  const courtId = state.courts[0].id;
+  for (const player of state.players) state = checkIn(state, 'open', courtId, [player.id]);
+  state = dispatch(state, 'call-next', { courtId });
+  const matchId = state.matches[0].id;
+  state = dispatch(state, 'start-score', { matchId });
+  delete state.matches[0].rules; // Old sessions stored the target on the live scorer only.
+  state = dispatch(state, 'open-court-scoring', { courtId, target: 21 });
+  const award = side => { state = dispatch(state, 'rally', { matchId, side }); };
+  for (let i = 0; i < 10; i++) award(0);
+  award(1); // Take over service.
+  for (let i = 0; i < 10; i++) award(1);
+  assert.deepEqual(state.matches[0].scoring.points, [10, 10]);
+  assert.equal(state.matches[0].scoring.winner, null);
+  award(1);
+  assert.equal(state.matches[0].scoring.winner, null);
+  assert.throws(() => dispatch(state, 'save-result', { matchId }), /win by 2/);
+  award(1);
+  assert.equal(state.matches[0].scoring.winner, 1);
+  state = dispatch(state, 'save-result', { matchId });
+  assert.deepEqual(state.matches[0].result, [10, 12]);
+  assert.deepEqual(state.matches[0].rules, { target: 11, margin: 2 });
 });
 
 test('finishing without a score puts the returning pairs behind waiters in their own queue', () => {

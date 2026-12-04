@@ -84,6 +84,45 @@
   min-height: 44px;
 }
 
+.staff-score-page {
+  width: min(100%, 560px);
+  margin: 20px auto;
+  overflow-wrap: break-word;
+}
+.staff-score-page.wide-scorer {
+  width: 100%;
+  max-width: 1060px;
+  overflow: hidden;
+}
+.staff-score-page h1 { font-size: clamp(1.8rem, 6vw, 2.6rem); }
+.staff-score-page .sheet-head { padding-block: 12px; }
+.staff-start-form { margin-top: 16px; }
+.staff-start-form > p { margin-bottom: 12px; }
+.staff-final-sides {
+  display: grid;
+  gap: 8px;
+  margin-block: 16px;
+}
+.staff-final-sides > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--soft);
+}
+.staff-final-sides span {
+  font-size: 1.5rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 650px) {
+  .staff-score-page { margin-block: 12px; }
+  .staff-score-page .sheet-head { padding-inline: 12px; }
+  .staff-score-page .scoring-controls > .scorer-actions { justify-content: space-between; }
+}
+
 .picker-trigger, .qr-result input {
   min-height: 48px;
   border-color: var(--control-edge);
