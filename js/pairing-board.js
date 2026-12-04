@@ -4,8 +4,8 @@ import {formats,hasPlayoffs,tournamentStage} from './tournament.js';
 import {newPairingRow,placePlayer,swapTeams,previewPairingBracket} from './pairing-model.js';
 
 export class PairingBoard{
-  constructor({store,render,notify}){
-    this.store=store;this.redraw=render;this.notify=notify;this.drafts=new Map();this.selected=null;this.search='';this.unplacedOnly=false;this.busy=false;this.view='table';this.section=null;
+  constructor({store,render,notify,confirmReload}){
+    this.store=store;this.redraw=render;this.notify=notify;this.confirmReload=confirmReload;this.drafts=new Map();this.selected=null;this.search='';this.unplacedOnly=false;this.busy=false;this.reloading=false;this.view='table';this.section=null;
     this.mobileQuery=window.matchMedia('(max-width: 700px), (max-width: 900px) and (pointer: coarse)');
     this.mobilePage='players';
     this.rosterScroll=0;
@@ -119,7 +119,7 @@ export class PairingBoard{
     this.courtId=kind==='open'?courtId:null;
     const key=kind==='tournament'?`${kind}:${t?.id}`:`${kind}:${this.courtId??'unassigned'}`;
     if(this.key!==key){
-      this.selected=null;this.confirmDiscard=false;this.view='table';this.search='';this.unplacedOnly=false;
+      this.selected=null;this.view='table';this.search='';this.unplacedOnly=false;
       this.mobilePage='players';this.rosterScroll=0;this.bracketScroll=0;this.mobileResult='';this.mobileTarget=null;
     }
     this.key=key;this.size=kind==='tournament'?(t?.division.includes('doubles')?2:1):s.settings.openSize/2;
@@ -162,7 +162,7 @@ export class PairingBoard{
     const mobileSelection=this.mobileTarget
       ?`<strong>${this.size===1?'Entry':'Team'} ${targetPosition}, slot ${this.mobileTarget.slot+1}</strong> · Choose a player`
       :selectionText;
-    const saveLabel=this.busy?'Saving…':isTournament?'Save lineup':'Save partners to queue';
+    const saveLabel=this.busy&&!this.reloading?'Saving…':isTournament?'Save lineup':'Save partners to queue';
 
     return `<section class="pairing-workspace ${selectedPlayer?'has-selected-player':''} ${selectedTeam?'has-selected-team':''}" data-pair-mobile-page="${this.mobilePage}">
       <div class="pairing-heading">
@@ -175,13 +175,12 @@ export class PairingBoard{
           ${this.mobileNavHTML(isTournament)}
           <span class="pair-draft-status" role="status" data-pair-draft data-dirty="${this.draft.dirty}">${this.draftStatus()}</span>
           <button class="btn quiet pair-reload" data-pair-action="reload" aria-label="Reload saved lineup" title="Reload saved lineup" ${this.busy?'disabled':''}>${icon('refresh')} <span class="pair-reload-label">Reload saved lineup</span></button>
-          <button class="btn primary" data-pair-action="save" aria-label="${saveLabel}" ${disabled?'disabled':''}>${icon('check')} <span class="pair-save-label">${saveLabel}</span><span class="pair-save-short" aria-hidden="true">${this.busy?'…':'Save'}</span></button>
+          <button class="btn primary" data-pair-action="save" aria-label="${saveLabel}" ${disabled?'disabled':''}>${icon('check')} <span class="pair-save-label">${saveLabel}</span><span class="pair-save-short" aria-hidden="true">${this.busy&&!this.reloading?'…':'Save'}</span></button>
           ${this.selected||this.mobileTarget?`<div class="pair-mobile-selection"><p role="status">${mobileSelection}</p><button class="btn quiet" type="button" data-pair-action="cancel-selection" aria-label="Clear selection">${icon('close')}</button></div>`:''}
           ${this.mobileResult?`<p class="pair-mobile-result" role="status">${icon('check')} <span>${esc(this.mobileResult)}</span></p>`:''}
         </div>
       </div>
       ${this.stale?'<div class="callout pair-warning" role="alert">The club changed while you were arranging players. Your draft is kept. Reload the saved lineup before making changes.</div>':''}
-      ${this.confirmDiscard?'<div class="callout pair-warning" role="alert">Discard your unsaved arrangement and reload?<div class="row"><button class="btn secondary" data-pair-action="discard">Discard draft</button><button class="btn quiet" data-pair-action="keep">Keep editing</button></div></div>':''}
       <div class="pairing-layout">
         ${this.rosterHTML(players,used,disabled)}
         <div class="pairing-canvas" id="pair-canvas">
@@ -214,6 +213,7 @@ export class PairingBoard{
     </div>`;
   }
   draftStatus(){
+    if(this.reloading)return 'Reloading lineup';
     if(this.busy)return 'Saving';
     if(this.stale)return 'Lineup needs reload';
     return this.draft.dirty?'Unsaved changes':'No pending changes';
@@ -447,6 +447,27 @@ export class PairingBoard{
       target?.focus({preventScroll:true});
     }
   }
+  async reloadSavedLineup(){
+    const key=this.key;
+    this.busy=true;
+    this.reloading=true;
+    this.refresh();
+    try{
+      await this.store.refresh();
+      if(this.store.role!=='organizer')throw new Error('Reconnect to the organizer session before reloading the lineup.');
+      this.drafts.delete(key);
+      if(this.key===key){
+        this.selected=null;
+        this.mobileTarget=null;
+        this.mobileResult='';
+      }
+      this.notify('Saved lineup reloaded');
+    }finally{
+      this.reloading=false;
+      this.busy=false;
+      this.refresh('[data-pair-action="reload"]');
+    }
+  }
   showMobilePane(page){
     this.mobilePage=page;
     if(page!=='players')this.view=page==='teams'?'table':'bracket';
@@ -501,9 +522,11 @@ export class PairingBoard{
         }
         if(a==='cancel-selection'){this.selected=null;this.mobileTarget=null;this.refresh(mobile?`[data-pair-page="${this.mobilePage}"]`:'[data-pair-search]');return;}
         if(a==='bracket-prev'||a==='bracket-next'){this.scrollBracket(a==='bracket-prev'?-1:1);return;}
-        if(a==='reload'){if(this.draft.dirty){this.confirmDiscard=true;this.refresh();}else{this.drafts.delete(this.key);this.selected=null;this.mobileTarget=null;this.mobileResult='';this.refresh();}return;}
-        if(a==='discard'){this.drafts.delete(this.key);this.confirmDiscard=false;this.selected=null;this.mobileTarget=null;this.mobileResult='';this.refresh();return;}
-        if(a==='keep'){this.confirmDiscard=false;this.refresh();return;}
+        if(a==='reload'){
+          if(this.draft.dirty)this.confirmReload();
+          else await this.reloadSavedLineup();
+          return;
+        }
         if(a==='table'||a==='bracket'){
           this.view=a;
           this.mobilePage=a==='table'?'teams':'bracket';

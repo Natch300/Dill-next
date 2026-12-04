@@ -1,7 +1,7 @@
 import {stageHistory} from './event-history.js';
 import { ClubStore } from './club-store.js';
 import { PairingBoard } from './pairing-board.js';
-import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets } from './engine.js';
+import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt } from './engine.js';
 import { COURT_CAPACITY, courtPlayerIds, courtCheckIn } from './court-queues.js';
 import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
@@ -18,7 +18,7 @@ const s = () => store.state;
 const organizer = () => store.role === 'organizer';
 const staffInvites = new Map();
 const phoneLayout = window.matchMedia('(max-width: 650px), (max-width: 900px) and (pointer: coarse) and (max-height: 500px)');
-const pairingBoard=new PairingBoard({store,render,notify});
+const pairingBoard=new PairingBoard({store,render,notify,confirmReload:confirmPairingReload});
 const modeIcon = { open: 'court', tournament: 'trophy' };
 const gameRules=m=>m.mode==='tournament'?tournamentRules(s().tournament?.id===m.eventId?s().tournament:s().events.find(t=>t.id===m.eventId),m,s().matches):openPlayRules(s(),m);
 const stateLabel = { available: 'Available', called: 'Called', playing: 'In play', reserved: 'Reserved', closed: 'Closed', assigned: 'Assigned', final: 'Final', ready: 'Ready', waiting: 'Waiting', bye: 'Bye', void: 'Not needed', cancelled: 'Cancelled' };
@@ -63,6 +63,12 @@ function courtQueueHash(kind,courtId){
 }
 function courtCount(kind,courtId){
   return courtPlayerIds(s(),kind,courtId).size;
+}
+function courtForMode(kind,courtId){
+  return kind==='tournament'?tournamentUsesCourt(s(),courtId):openPlayUsesCourt(s(),courtId);
+}
+function availableMatchCourts(kind){
+  return s().courts.filter(court=>court.status==='available'&&courtForMode(kind,court.id));
 }
 function navItems(mobile = false) {
   return Object.entries(modes).map(([key, label]) => `
@@ -251,9 +257,16 @@ function render() {
   if(mode==='tournament'&&tab==='bracket')requestAnimationFrame(drawBracketConnections);
 }
 function workspaceView(){
+  if(routeCourtId&&!courtForMode(mode,routeCourtId)){
+    return `<section class="panel">${courtQueuePicker(mode,tab)}${empty('This court is unavailable here','Choose a court assigned to this play mode.',`<a class="btn secondary" href="#${mode}/courts">View courts</a>`)}</section>`;
+  }
   if(tab==='pairing')return (mode==='open'?courtQueuePicker('open','pairing'):'')+pairingBoard.viewHTML(mode,routeCourtId);
   if(mode==='tournament'){
-    if(tab==='courts')return courtsBoard('Tournament courts');
+    if(tab==='courts'){
+      const event=s().tournament;
+      const action=event?.status==='completed'?'':event?btn(icon('court')+' Tournament courts','tournament-courts','','secondary small'):btn('Create tournament','new-event','','primary small');
+      return courtsBoard('Tournament courts',action);
+    }
     if(tab==='check-in')return tournamentCheckInView();
     return tournamentView();
   }
@@ -291,12 +304,14 @@ function manageCourtsButton() {
   return btn(icon('settings')+' Manage courts', 'manage-courts', '', 'small');
 }
 function courtQueuePicker(kind,subtab=courtQueueTab(kind)){
-  const scoped = s().courts.find(court=>court.id===routeCourtId);
-  const options = s().courts.map(court=>`<option value="${court.id}" ${court.id===routeCourtId?'selected':''}>${esc(court.name)} · ${courtCount(kind,court.id)}/${COURT_CAPACITY}${court.status==='closed'?' · Closed':''}</option>`).join('');
+  const courts = s().courts.filter(court=>courtForMode(kind,court.id));
+  const scoped = courts.some(court=>court.id===routeCourtId);
+  const options = courts.map(court=>`<option value="${court.id}" ${court.id===routeCourtId?'selected':''}>${esc(court.name)} · ${courtCount(kind,court.id)}/${COURT_CAPACITY}${court.status==='closed'?' · Closed':''}</option>`).join('');
   return `<div class="court-queue-switch">
     <label for="court-queue-select">${kind==='tournament'?'Check-in court':'Court queue'}</label>
     <select id="court-queue-select" data-queue-tab="${subtab}">
-      ${kind==='tournament'?'<option value="">Choose a court</option>':`<option value="" ${!scoped?'selected':''}>Unassigned</option>`}
+      ${routeCourtId&&!scoped?`<option value="${routeCourtId}" selected disabled>Court unavailable</option>`:''}
+      ${kind==='tournament'?'<option value="">Choose a court</option>':'<option value="">Unassigned</option>'}
       ${options}
     </select>
   </div>`;
@@ -320,13 +335,14 @@ function hasScopedLine(courtId){
 }
 
 function courtsBoard(title, quickAction = '') {
-  const available = s().courts.filter(court => court.status === 'available').length;
+  const courts = s().courts.filter(court=>courtForMode(mode,court.id));
+  const available = availableMatchCourts(mode).length;
   return `
     <section class="courts-board" aria-labelledby="courts-title">
       <div class="section-title court-title">
         <div>
           <h2 id="courts-title">${title}</h2>
-          <span class="court-availability"><i aria-hidden="true"></i>${available} of ${s().courts.length} available</span>
+          <span class="court-availability"><i aria-hidden="true"></i>${available} of ${courts.length} available</span>
         </div>
         <div class="court-toolbar">${manageCourtsButton()}${quickAction}</div>
       </div>
@@ -394,15 +410,17 @@ function courtActions(court, match) {
 function courtCard(court,display=false) {
   const match = activeMatch(s(),court);
   const manage = !display&&organizer();
+  const allowed = !manage||courtForMode(mode,court.id);
+  const exclusive = manage&&(mode==='open'&&!allowed?'Tournament only':mode==='tournament'&&s().tournament?.status!=='completed'&&s().tournament?.courtIds&&!allowed?'Open Play only':'');
   const count = manage?courtCount(mode,court.id):0;
   return `<article class="court-card ${court.status}" id="court-${court.id}">
-    <div class="court-head"><span class="court-number">${icon('court')}<span class="court-name" title="${esc(court.name)}">${esc(court.name)}</span></span>${badge(court.status)}</div>
+    <div class="court-head"><span class="court-number">${icon('court')}<span class="court-name" title="${esc(court.name)}">${esc(court.name)}</span></span>${exclusive?'<span class="badge court-use-badge">'+exclusive+'</span>':badge(court.status)}</div>
     ${match ? courtMatchContent(match) : `<div class="empty-court">
       <div class="court-drawing" aria-hidden="true"><i></i><b></b></div>
-      <h3>${court.status==='closed'?'Court closed':'Ready for the next game'}</h3>
+      <h3>${court.status==='closed'?'Court closed':!allowed?(exclusive?'Reserved for another mode':s().tournament?.status==='completed'?'Tournament complete':'Choose courts after creating the event'):'Ready for the next game'}</h3>
     </div>`}
-    ${manage?courtActions(court,match):''}
-    ${manage?`<div class="court-check-in-bar">
+    ${manage&&allowed&&(!match||match.mode===mode)?courtActions(court,match):''}
+    ${manage&&allowed?`<div class="court-check-in-bar">
       <a class="court-line-link" href="${courtQueueHash(mode,court.id)}" aria-label="${esc(court.name)} ${mode==='tournament'?'check-in':'queue'}, ${count} of ${COURT_CAPACITY} players">
         ${icon('people')} <span>${mode==='tournament'?'Check-in':'Queue'} <strong>${count}/${COURT_CAPACITY}</strong></span>
       </a>
@@ -592,7 +610,9 @@ function tournamentView() {
   const playoffs=matches.filter(m=>m.section==='Playoffs');
   if(playoffs.length&&playoffViewedEvent!==t.id){playoffViewedEvent=t.id;bracketSection='Playoffs';round=1;poolFilter='all';roundFilter='all';}
   const playoffNotice=hasPlayoffs(t)&&t.status!=='registration'?`<div class="playoff-notice" role="status">${remaining?`<p>${remaining} pool game${remaining===1?'':'s'} remaining. The top ${t.qualify} from each pool advance automatically.</p>`:playoffs.length?`<div><strong>Pool play complete. Your playoff bracket is ready.</strong><p>${t.qualifiers.length} qualifiers advance. Open the bracket to follow the knockout rounds.</p></div>${btn('View playoff bracket','view-playoffs','','primary')}`:`<div><strong>Pool play complete. Continue to the knockout rounds.</strong><p>Create the playoff bracket using these saved pool results.</p></div>${btn('Create playoff bracket','advance-playoffs','','primary')}`}</div>`:'';
-  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${t.roundTargets?.early??t.target} early / ${t.roundTargets?.semifinal??t.target} semifinal / ${t.roundTargets?.final??t.target} final, win by ${t.margin}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge('In progress')}</div>`;
+  const courtNames=s().courts.filter(court=>t.courtIds?.includes(court.id)).map(court=>court.name).join(', ');
+  const courtSummary=t.status==='completed'?'Court reservations released':courtNames?`Reserved courts · ${courtNames}`:'All courts shared with Open Play';
+  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${t.roundTargets?.early??t.target} early / ${t.roundTargets?.semifinal??t.target} semifinal / ${t.roundTargets?.final??t.target} final, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
   const meta=eventSummary+playoffNotice;
   if(tab==='entries')return `<section class="panel">${meta}<div class="section-title"><h3>Entrants <span class="count">${t.entrants.length}/24</span></h3>${t.status==='registration'?btn(icon('plus')+' Register entrant','register','','secondary'):''}</div>${t.entrants.map((e,i)=>`<div class="queue-row"><span class="queue-position">${i+1}</span><div class="queue-person"><strong>${esc(e.name)}</strong><small>${e.playerIds.map(id=>esc(player(s(),id)?.name)).join(' & ')}</small></div>${e.pool?badge('Pool '+e.pool):''}${btn('Substitute player','substitute',`data-mode="tournament" data-id="${e.id}"`,'secondary')}${t.status==='registration'?btn(icon('close'),'remove-entrant',`data-id="${e.id}" aria-label="Remove ${esc(e.name)}"`,'icon-btn quiet'):''}</div>`).join('')||empty('Who’s in?','Register singles or doubles entrants. Each player can appear once.',btn('Register entrant','register','','primary'))}</section>`;
   if(tab==='standings')return `<section class="panel">${meta}${['round','pool','playoffs'].includes(t.format)?`${[...new Set(t.entrants.map(e=>e.pool).filter(Boolean))].map(pool=>`<h3>${t.format==='round'?'Overall standings':'Pool '+pool}</h3>${standingsTable(standings(t,matches,pool))}`).join('')}<p class="rules-note">Ranked by wins, point difference, then points scored. Registration order breaks remaining ties. Playoff results do not count toward pool standings.</p>${t.qualifiers?.length?`<h3>Playoff qualifiers</h3>${t.qualifiers.map(q=>`<div class="queue-row"><strong>Seed ${q.seed}</strong><span>${esc(t.entrants.find(e=>e.id===q.id)?.name)}</span><small>Pool ${q.pool} · finish ${q.finish}</small></div>`).join('')}<p class="rules-note">Qualifiers seeded by pool finish, win rate, point difference per game, points per game, then registration order.</p>`:''}`:empty('Follow the bracket.','Elimination tournaments determine the winner through their final match.',`<a class="btn primary" href="#tournament/bracket">Open bracket</a>`)}</section>`;
@@ -706,7 +726,7 @@ function standingsTable(rows) {
 function tournamentCheckInView(){
   const court = s().courts.find(item=>item.id===routeCourtId);
   const event = s().tournament;
-  if(!court)return `<section class="panel">${courtQueuePicker('tournament')}<h2>Court check-in</h2></section>`;
+  if(!court)return `<section class="panel">${courtQueuePicker('tournament')}<h2>Court check-in</h2>${event?.status==='completed'?'<p>This tournament is complete.</p>':''}</section>`;
   const checkedIn = (s().courtCheckIns||[]).filter(entry=>entry.courtId===court.id&&entry.eventId===event?.id);
   const busy = busyPlayers(s());
   return `<section class="panel court-arrivals">
@@ -846,10 +866,21 @@ function openSheet(title, body, className = '') {
 }
 function closeSheet() {dialog.close();scoringId=null;document.body.classList.remove('modal-open');lastFocus?.focus?.();}
 function formSheet(title, id, fields, action='Save changes', extra='') {openSheet(title,`<form id="${id}" class="sheet-form">${fields}<p class="form-error" role="alert"></p><div class="sheet-footer">${extra}<button type="submit" class="btn primary">${action}</button></div></form>`);}
+function confirmPairingReload(){
+  openSheet('Reload saved lineup?',`<div class="sheet-form">
+    <p>Reloading replaces this draft with the latest saved lineup for this board.</p>
+    <p class="form-error" role="alert"></p>
+    <div class="sheet-footer">
+      ${btn('Keep editing','close','autofocus','secondary')}
+      ${btn('Discard draft','confirm-pairing-reload','','primary')}
+    </div>
+  </div>`);
+}
 const playerOptions = (includeNone=false) => [...(includeNone?[{value:'',label:'No partner'}]:[]),...s().players.map(p=>({value:p.id,label:p.name,detail:p.skill}))];
 function addPlayerSheet(courtId = routeCourtId) {
   const isTournament=mode==='tournament';
   const court=s().courts.find(item=>item.id===courtId);
+  if(court&&!courtForMode(mode,court.id))throw new Error('Choose a court available for this play mode.');
   const allowPartner=isTournament?court&&s().tournament?.division.includes('doubles'):s().settings.openSize===4;
   const seating = court ? `<input type="hidden" name="courtId" value="${court.id}"><p class="callout">${esc(court.name)} · ${esc(modes[mode])} · ${courtCount(mode,court.id)}/${COURT_CAPACITY} places used</p>`
     : !isTournament ? picker('courtId','Court queue',[{value:'',label:'Unassigned'},...courtChoices(mode)],'') : '';
@@ -865,7 +896,7 @@ function addPlayerSheet(courtId = routeCourtId) {
   `,court?'Check in':isTournament?'Create player':'Add to Open Play');
 }
 function courtChoices(kind,exclude=null){
-  return s().courts.filter(court=>court.status!=='closed'&&court.id!==exclude).map(court=>({
+  return s().courts.filter(court=>court.status!=='closed'&&court.id!==exclude&&courtForMode(kind,court.id)).map(court=>({
     value:court.id,label:court.name,detail:`${courtCount(kind,court.id)}/${COURT_CAPACITY} players`
   }));
 }
@@ -955,6 +986,28 @@ const formatDetails = {
   pool: 'Pool standings determine who advances to playoffs.',
 };
 
+function tournamentCourtFields(courtIds){
+  const reserved=Array.isArray(courtIds);
+  return `<fieldset class="tournament-court-fields">
+    <legend>Tournament court use</legend>
+    <div class="tournament-court-modes">
+      <label><input type="radio" name="courtPolicy" value="shared" ${reserved?'':'checked'}> Share all courts</label>
+      <label><input type="radio" name="courtPolicy" value="reserved" ${reserved?'checked':''}> Reserve selected courts</label>
+    </div>
+    <p class="muted">Reserved courts are for this tournament through its last match. Other courts stay available for Open Play.</p>
+    <fieldset class="tournament-court-list" ${reserved?'':'hidden disabled'}>
+      <legend>Courts to reserve</legend>
+      ${s().courts.map(court=>`<label><input type="checkbox" name="tournamentCourtId" value="${court.id}" ${courtIds?.includes(court.id)?'checked':''}> ${esc(court.name)}</label>`).join('')}
+    </fieldset>
+  </fieldset>`;
+}
+function tournamentCourtsSheet(){
+  const event=s().tournament;
+  if(!event||event.status==='completed')throw new Error('Open a current tournament to reserve courts.');
+  formSheet('Tournament courts','tournament-courts-form',`
+    <input type="hidden" name="eventId" value="${event.id}">
+    ${tournamentCourtFields(event.courtIds)}`,'Save court selection');
+}
 function eventSheet(){
   const targets=scoringFields({target:11,margin:2,roundTargets:{early:11,semifinal:15,final:21}});
   formSheet('Create a tournament','event-form',`
@@ -962,6 +1015,7 @@ function eventSheet(){
     ${field('name','Tournament name','text','Dill Next Cup','required maxlength="80"')}
     ${picker('format','Format',Object.entries(formats).filter(([value])=>value!=='playoffs').map(([value,label])=>({value,label,detail:formatDetails[value]})),'single')}
     ${picker('division','Division',divisions,'Open doubles')}
+    ${tournamentCourtFields()}
     ${thirdPlaceField({})}
     <div class="pool-options" hidden>${stepper('pools','Number of pools',2,2,6)}${stepper('qualify','Advance from each pool',2,1,3)}</div>
     ${phoneLayout.matches?`<details class="event-options"><summary>Customize scoring ${icon('chevron')}</summary>${targets}</details>`:targets}
@@ -973,6 +1027,11 @@ function eventSheet(){
   `,'Create event');
 }
 dialog.addEventListener('change',event=>{
+  if(event.target.name==='courtPolicy'){
+    const list=event.target.form.querySelector('.tournament-court-list');
+    list.hidden=list.disabled=event.target.value==='shared';
+    return;
+  }
   if(event.target.name!=='format'||event.target.form?.id!=='event-form')return;
   const supported=supportsThirdPlace({format:event.target.value});
   const option=dialog.querySelector('.third-place-option');
@@ -1067,7 +1126,7 @@ function startScoreFields(match) {
   return `
     <input type="hidden" name="matchId" value="${match.id}">
     <p class="callout">To ${target} points, win by ${margin}. Only the serving side scores.</p>
-    ${!match.courtId?picker('courtId','Available court',s().courts.filter(court=>court.status==='available').map(court=>({value:court.id,label:court.name}))):''}
+    ${!match.courtId?picker('courtId','Available court',availableMatchCourts(match.mode).map(court=>({value:court.id,label:court.name}))):''}
     ${picker('serving','First serving side',match.sides.map((side,index)=>({value:index,label:side.name})),match.firstServingSide??0)}
     ${doubles?match.sides.map((side,index)=>picker('right'+index,`${side.name} · starts on right`,side.playerIds.map((id,position)=>({value:position,label:player(s(),id)?.name||side.name})),0)).join(''):''}
     <p class="muted">Starting call ${doubles?'0–0–2':'0–0'}.</p>`;
@@ -1075,7 +1134,7 @@ function startScoreFields(match) {
 function scoreSheet(id) {
   const match=s().matches.find(game=>game.id===id);
   if(!match)return;
-  if(!match.courtId&&!s().courts.some(court=>court.status==='available')){notify('No free court. Finish or release a game, or report a final score.',true);return;}
+  if(!match.courtId&&!availableMatchCourts(match.mode).length){notify('No court is free for this mode. Finish or release a game, or report a final score.',true);return;}
   if(match.scoring){openSheet('Live scoring','');scoringId=id;renderScoring(id);return;}
   formSheet('Start the game','start-score-form',startScoreFields(match),'Start scoring');
 }
@@ -1228,7 +1287,7 @@ async function shareSheet(scope=null){
   if(scope?.courtId){
     const court=s().courts.find(item=>item.id===scope.courtId);
     if(!court||court.status==='closed')throw new Error('Open this court before sharing check-in.');
-    if(scope.mode==='tournament'&&!s().tournament)throw new Error('Create a tournament before sharing its court QR.');
+    if(!courtForMode(scope.mode,court.id))throw new Error('Choose a court available for this play mode before sharing check-in.');
     const attrs=`data-court="${esc(court.id)}" data-mode="${esc(scope.mode)}"`;
     openSheet(`Check-in QR · ${esc(court.name)}`,`<div class="sheet-form">
       <p>${esc(modes[scope.mode])} · ${courtCount(scope.mode,court.id)} of ${COURT_CAPACITY} player places used.</p>
@@ -1292,6 +1351,13 @@ document.addEventListener('click',async event=>{
     if(action==='display'){if(store.role==='display')return;if(store.live)await shareSheet();else go('display');return;}
     const staffAction=store.role==='scorer'&&['rally','undo','save-tracked'].includes(action);
     if(!organizer()&&!staffAction&&!action.startsWith('guest-'))throw new Error('Organizer access is required.');
+    if(action==='confirm-pairing-reload'){
+      target.disabled=true;
+      await pairingBoard.reloadSavedLineup();
+      if(target.isConnected&&dialog.open)closeSheet();
+      main.querySelector('[data-pair-action="reload"]')?.focus({preventScroll:true});
+      return;
+    }
     if(action==='manage-courts'){manageCourtsSheet();return;}
     if(action==='settings'){settingsSheet();return;}
     if(action==='add-player'){addPlayerSheet(target.dataset.court||routeCourtId);return;}
@@ -1310,6 +1376,7 @@ document.addEventListener('click',async event=>{
     if(action==='view-playoffs'){bracketSection='Playoffs';round=1;poolFilter='all';roundFilter='all';go('tournament','bracket');render();return;}
     if(action==='advance-playoffs'){const t=s().tournament;formSheet('Create playoff bracket','advance-playoffs-form',`<input type="hidden" name="eventId" value="${t.id}">${stepper('qualify','Advance from each pool',t.qualify||2,1,3)}<p>Two pools with two qualifiers each produce two semifinals and a final. More qualifiers create additional knockout rounds.</p>`,'Create playoff bracket');return;}
     if(action==='new-event'){eventSheet();return;}
+    if(action==='tournament-courts'){tournamentCourtsSheet();return;}
     if(action==='tournament-scoring'){tournamentScoringSheet();return;}
     if(action==='register'){registerSheet();return;}
     if(action==='generate-tournament'){await doRun(action,{},'Matches generated');go('tournament','bracket');return;}
@@ -1364,7 +1431,13 @@ document.addEventListener('click',async event=>{
     if(action==='no-show'){const m=s().matches.find(m=>m.id===id);formSheet('Mark a no-show','no-show-form',`<input type="hidden" name="matchId" value="${id}">${picker('absent','Absent player',m.sides.flatMap(side=>side.playerIds).map(id=>({value:id,label:player(s(),id).name})))}<p>The absent player’s entry is paused. Other players return to their original queue positions.</p>`,'Cancel call');return;}
     if(action==='finish-without'){confirmSheet('Finish without a score?','The game will be recorded as unscored and the players will return to the back of the queue.','confirm-without',`data-id="${id}"`);return;}
     if(action==='confirm-without'){await doRun('save-result',{matchId:id,withoutScore:true},'Game completed');closeSheet();return;}
-    if(action==='assign'){formSheet('Assign a court','assign-form',`<input type="hidden" name="matchId" value="${id}">${picker('courtId','Available court',s().courts.filter(c=>c.status==='available').map(c=>({value:c.id,label:c.name})))}<p class="muted">Courts occupied in any mode are unavailable.</p>`,'Assign court');return;}
+    if(action==='assign'){
+      const match=s().matches.find(game=>game.id===id);
+      const courts=match?availableMatchCourts(match.mode):[];
+      if(!courts.length)throw new Error('No court is free for this tournament yet.');
+      formSheet('Assign a court','assign-form',`<input type="hidden" name="matchId" value="${id}">${picker('courtId','Available court',courts.map(court=>({value:court.id,label:court.name})))}`,'Assign court');
+      return;
+    }
     if(action==='bracket-section'){
       bracketSection=target.dataset.value;
       chooseBracketRound(1,'[data-action="bracket-section"][aria-pressed="true"]');
@@ -1451,9 +1524,17 @@ document.addEventListener('submit',async event=>{
       if(form.elements.playForThird)data.playForThird=data.playForThird==='true';
       await doRun('tournament-scoring',data,'Tournament settings saved');
     }
+    if(form.id==='tournament-courts-form'){
+      const courtIds=data.courtPolicy==='reserved'?fields.getAll('tournamentCourtId'):null;
+      await doRun('tournament-courts',{eventId:data.eventId,courtIds},'Tournament courts updated');
+    }
     if(form.id==='substitute-form')await doRun('substitute-player',data,'Substitute saved. Upcoming games updated.');
     if(form.id==='advance-playoffs-form'){await doRun('advance-playoffs',data,'Playoff bracket ready');bracketSection='Playoffs';round=1;poolFilter='all';roundFilter='all';go('tournament','bracket');}
-    if(form.id==='event-form'){await doRun('new-tournament',{...data,confirm:!!data.confirm,playForThird:data.playForThird==='true'},'Tournament created');go('tournament','entries');}
+    if(form.id==='event-form'){
+      const courtIds=data.courtPolicy==='reserved'?fields.getAll('tournamentCourtId'):null;
+      await doRun('new-tournament',{...data,courtIds,confirm:!!data.confirm,playForThird:data.playForThird==='true'},'Tournament created');
+      go('tournament','entries');
+    }
     if(form.id==='register-form')await doRun('register-entrant',{name:data.name,playerIds:[data.first,data.second].filter(Boolean)},'Entrant registered');
     if(form.id==='start-score-form'){
       await doRun('start-score',{matchId:data.matchId,courtId:data.courtId,serving:Number(data.serving),right:[Number(data.right0||0),Number(data.right1||0)]});

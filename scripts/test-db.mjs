@@ -588,5 +588,106 @@ await check('staff links score only one Open Play court and preserve win-by-two,
   await assert.rejects(read(active.token),/Scoring link has expired/);
   await assert.rejects(read(released.token),/Scoring link has expired/);
 });
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/009_tournament_courts.sql','utf8'));
+await check('tournament reservations keep Open Play and tournament bookings, check-ins, and links scoped to their courts',async()=>{
+  let seed=emptyState();
+  const [tournamentCourt,openCourt,thirdCourt]=seed.courts;
+  for(let i=0;i<4;i++){
+    seed=dispatch(seed,'register-and-join',{name:`Court 2 player ${i+1}`,skill:'Intermediate',courtId:openCourt.id});
+  }
+  seed=dispatch(seed,'new-tournament',{name:'Reserved court cup',division:'Open singles'});
+  for(const name of ['Tournament Ari','Tournament Bea']){
+    seed=dispatch(seed,'add-player',{name,skill:'Intermediate'});
+    seed=dispatch(seed,'register-entrant',{playerIds:[seed.players.at(-1).id]});
+  }
+  seed=dispatch(seed,'generate-tournament');
+  const matchId=seed.matches[0].id;
+  await as(org);
+  const session=await rpc('start_open_play',[seed]);
+  const clubId=session.club_id;
+  const invite=(courtId,mode)=>rpc('create_court_invite',[clubId,courtId,mode,12]);
+  const readClub=async()=>((await db.query('select payload,version from public.club_state where club_id=$1',[clubId])).rows[0]);
+  const commit=(before,next,action)=>rpc('commit_club',[clubId,before.version,next,action]);
+  const oldOpenLink=await invite(tournamentCourt.id,'open');
+  const availableOpenLink=await invite(openCourt.id,'open');
+  const wrongTournamentLink=await invite(openCourt.id,'tournament');
+  const tournamentLink=await invite(tournamentCourt.id,'tournament');
+
+  // The same guest had both links before the organizer separated the courts.
+  await as(stranger);
+  for(const link of [oldOpenLink,wrongTournamentLink])await rpc('accept_invite',[link.token]);
+  const canReadRevision=async()=>Boolean((await db.query('select 1 from public.club_revisions where club_id=$1',[clubId])).rows.length);
+  assert(await canReadRevision());
+  await as(org);
+  const pending=await readClub();
+  const selected=structuredClone(pending.payload);
+  selected.tournament.courtIds=[tournamentCourt.id];
+  const malformed=structuredClone(selected);
+  malformed.tournament.courtIds=[];
+  await assert.rejects(commit(pending,malformed,'empty-court-selection'),/Choose 1–8 tournament courts/);
+  malformed.tournament.courtIds=[tournamentCourt.id,tournamentCourt.id];
+  await assert.rejects(commit(pending,malformed,'duplicate-court-selection'),/only once/);
+  malformed.tournament.courtIds=[crypto.randomUUID()];
+  await assert.rejects(commit(pending,malformed,'unknown-court-selection'),/Keep the reserved courts/);
+  malformed.tournament.courtIds=[openCourt.id];
+  await assert.rejects(commit(pending,malformed,'occupied-open-queue'),/Move Open Play check-ins/);
+  const saved=await commit(pending,selected,'tournament-courts');
+  assert.deepEqual(saved.payload.tournament.courtIds,[tournamentCourt.id]);
+  await assert.rejects(invite(tournamentCourt.id,'open'),/reserved for the tournament/);
+  await assert.rejects(invite(openCourt.id,'tournament'),/assigned to the current tournament/);
+
+  await as(stranger);
+  for(const link of [oldOpenLink,wrongTournamentLink]){
+    await assert.rejects(rpc('accept_invite',[link.token]),/expired or been revoked/);
+    await assert.rejects(rpc('read_board',[link.token]),/expired or been revoked/);
+    await assert.rejects(rpc('guest_action',[link.token,'join',{name:'Wrong court',skill:'Intermediate'}]),/expired or been revoked/);
+  }
+  assert.equal(await canReadRevision(),false);
+  await rpc('accept_invite',[availableOpenLink.token]);
+  await rpc('guest_action',[availableOpenLink.token,'join',{name:'Open Play walk-in',skill:'Intermediate'}]);
+  assert.equal((await rpc('read_board',[availableOpenLink.token])).payload.open.length,5);
+  await as(guest);
+  await rpc('accept_invite',[tournamentLink.token]);
+  await rpc('guest_action',[tournamentLink.token,'join',{name:'Tournament walk-in',skill:'Intermediate'}]);
+  assert.equal((await rpc('read_board',[tournamentLink.token])).payload.courtCheckIns.length,1);
+
+  await as(org);
+  const bothQueues=await readClub();
+  const moved=structuredClone(bothQueues.payload);
+  moved.tournament.courtIds=[thirdCourt.id];
+  await assert.rejects(commit(bothQueues,moved,'stranded-tournament-check-in'),/Move tournament check-ins/);
+  const outOfScopeArrival=structuredClone(bothQueues.payload);
+  outOfScopeArrival.courtCheckIns[0].courtId=thirdCourt.id;
+  await assert.rejects(commit(bothQueues,outOfScopeArrival,'out-of-scope-check-in'),/Move tournament check-ins/);
+
+  // Exercise the database guards with snapshots an older client could send.
+  const unrouted=structuredClone(bothQueues.payload);
+  delete unrouted.tournament.courtIds;
+  const badTournament=dispatch(unrouted,'assign-match',{matchId,courtId:thirdCourt.id});
+  badTournament.tournament.courtIds=[tournamentCourt.id];
+  await assert.rejects(commit(bothQueues,badTournament,'misrouted-tournament-game'),/Move tournament check-ins/);
+  for(const entry of unrouted.open)delete entry.courtId;
+  const badOpen=dispatch(unrouted,'call-next',{courtId:tournamentCourt.id});
+  badOpen.tournament.courtIds=[tournamentCourt.id];
+  await assert.rejects(commit(bothQueues,badOpen,'misrouted-open-game'),/Move Open Play check-ins/);
+
+  let inPlay=dispatch(bothQueues.payload,'assign-match',{matchId,courtId:tournamentCourt.id});
+  inPlay=dispatch(inPlay,'call-next',{courtId:openCourt.id});
+  const concurrent=await commit(bothQueues,inPlay,'separate-court-games');
+  assert.equal(concurrent.payload.courts[0].matchId,matchId);
+  assert.equal(concurrent.payload.matches.find(m=>m.courtId===openCourt.id).mode,'open');
+  const finished=dispatch(concurrent.payload,'save-result',{matchId,result:[11,1]});
+  assert.equal(finished.tournament.status,'completed');
+  await commit(concurrent,finished,'complete-tournament');
+  await assert.rejects(invite(tournamentCourt.id,'tournament'),/assigned to the current tournament/);
+  const releasedLink=await invite(tournamentCourt.id,'open');
+  await as(guest);
+  await assert.rejects(rpc('read_board',[tournamentLink.token]),/expired or been revoked/);
+  await rpc('accept_invite',[releasedLink.token]);
+  await rpc('guest_action',[releasedLink.token,'join',{name:'Open Play now',skill:'Intermediate'}]);
+  assert.equal((await rpc('read_board',[releasedLink.token])).payload.open.length,1);
+  await assert.rejects(rpc('accept_invite',[oldOpenLink.token]),/expired or been revoked/);
+});
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

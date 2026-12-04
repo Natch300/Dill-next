@@ -59,6 +59,10 @@ On the Open Play **Queue** tab, **Clear queue** removes the selected court’s w
 
 Legacy starter records are imported once from `jn-courtyard-demo-v1`: added players are retained, sample participants and their games are removed, and the original value remains as backup. Existing platform data is not deleted. Owner-pass, membership approval and vice-owner flows are retired from the website. Earlier SQL and compatibility code remain to preserve existing records.
 
+### Reserving tournament courts
+
+Choose **Reserve selected courts** when creating a tournament, or edit the selection under **Tournament → Courts → Tournament courts**. The selected courts handle tournament matches and check-ins. Other courts stay available for Open Play. **Share all courts** uses the common court list. Finish active games and move or remove affected check-ins before reassigning a busy court. Completing the event frees its reserved courts for Open Play. In shared sessions, migration 009 enforces reservations and expires incompatible court QR codes.
+
 ## Pairing and brackets
 
 Drag players from the side list into partner slots. Dropping an assigned player onto an occupied slot swaps them. Active and paused Open Play participants cannot be rearranged. New pairs take the later partner's queue time. Players left out remain queued; moving one partner leaves the other as a solo entry. Saving partners does not call a court.
@@ -117,6 +121,7 @@ No SQL is needed for one-device play. For shared check-in and history:
    - `supabase/migrations/006_called_open_play.sql`
    - `supabase/migrations/007_retire_extra_modes.sql`
    - `supabase/migrations/008_open_court_scoring.sql`
+   - `supabase/migrations/009_tournament_courts.sql`
 2. If the project already has migrations, apply the outstanding files in order. **007** retires Social Mixer and Challenge Court from shared sessions. It disables their QR codes, clears their queues, and frees courts from unfinished games while keeping completed match records. The seed files are optional.
 3. Enable **Anonymous Sign-Ins** in Authentication for temporary organizers and QR guests. Enable Email/Password for optional history accounts.
 4. Configure Auth site and allowed redirect URLs for your Vercel URL and `http://localhost:5173`. Email confirmation follows project settings.

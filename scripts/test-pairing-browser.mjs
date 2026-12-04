@@ -33,6 +33,60 @@ try{
   const second=await context.newPage();await second.goto(base+'/club.html?offline=1#open/queue');await second.locator('[data-action="add-player"]').first().click();await second.getByLabel('Display name',{exact:true}).fill('New arrival');await second.locator('#add-player-form [type="submit"]').click();await expect(second.locator('dialog')).not.toBeVisible();
   await expect(page.getByText('The club changed while you were arranging players.',{exact:false})).toBeVisible();await expect(page.getByRole('button',{name:'Save partners to queue',exact:true})).toBeDisabled();await expect(page.locator('.pair-slot').nth(3)).toContainText('Ari');
   await page.getByRole('button',{name:'Reload saved lineup',exact:true}).click();await page.getByRole('button',{name:'Discard draft',exact:true}).click();await expect(page.locator('.pair-slot').nth(0)).toContainText('Ari');await second.close();console.log('PASS concurrent updates retain the draft and block stale partner saves');
+
+  const reload=page.getByRole('button',{name:'Reload saved lineup',exact:true});
+  const slots=page.locator('.pair-slot');
+  async function replaceSavedPlayer(outgoing,incoming){
+    const saved=await read();
+    const outgoingId=saved.players.find(player=>player.name===outgoing).id;
+    const replacementId=saved.players.find(player=>player.name===incoming).id;
+    const entryId=saved.open.find(entry=>entry.playerIds.includes(outgoingId)).id;
+    const state=dispatch(saved,'substitute-player',{mode:'open',entryId,outgoingId,replacementId});
+    // Same-tab writes do not emit a storage event here, so the visible store remains out of date.
+    await page.evaluate(({key,state})=>{
+      const {version}=JSON.parse(localStorage.getItem(key));
+      localStorage.setItem(key,JSON.stringify({state,version:version+1}));
+    },{key:OFFLINE_KEY,state});
+  }
+  await rosterPlayer('Ari').click();
+  await slots.nth(3).click();
+  await replaceSavedPlayer('Ari','Eli');
+  await reload.click();
+  await page.getByRole('button',{name:'Keep editing',exact:true}).click();
+  await expect(slots.nth(3)).toContainText('Ari');
+  await expect(slots.filter({hasText:'Eli'})).toHaveCount(0);
+  await reload.click();
+  await page.getByRole('button',{name:'Discard draft',exact:true}).click();
+  await expect(slots.filter({hasText:'Eli'})).toHaveCount(1);
+  await expect(slots.filter({hasText:'Ari'})).toHaveCount(0);
+  await expect(page.locator('#toast')).toHaveText('Saved lineup reloaded');
+  await replaceSavedPlayer('Eli','Fay');
+  await reload.click();
+  await expect(page.getByRole('button',{name:'Discard draft',exact:true})).toHaveCount(0);
+  await expect(slots.filter({hasText:'Fay'})).toHaveCount(1);
+  await expect(slots.filter({hasText:'Eli'})).toHaveCount(0);
+  console.log('PASS reload reads the latest saved lineup after keeping or discarding a draft');
+
+  await rosterPlayer('Gus').click();
+  await slots.nth(0).click();
+  await expect(slots.nth(0)).toContainText('Gus');
+  const snapshot=await page.evaluate(key=>{
+    const saved=localStorage.getItem(key);
+    localStorage.removeItem(key);
+    return saved;
+  },OFFLINE_KEY);
+  await reload.click();
+  const discardSheet=page.locator('dialog');
+  const discard=discardSheet.getByRole('button',{name:'Discard draft',exact:true});
+  await discard.click();
+  await expect(discardSheet.getByRole('alert')).toHaveText('Club not found in this browser.');
+  await expect(slots.nth(0)).toContainText('Gus');
+  await page.evaluate(({key,snapshot})=>localStorage.setItem(key,snapshot),{key:OFFLINE_KEY,snapshot});
+  await discard.click();
+  await expect(slots.filter({hasText:'Gus'})).toHaveCount(0);
+  await expect(page.locator('#toast')).toHaveText('Saved lineup reloaded');
+  console.log('PASS failed reload retains the draft and allows retry');
+
   await page.goto(base+'/club.html?offline=1#tournament/pairing');await page.locator('[data-action="new-event"]').first().click();await page.locator('#event-form [type="submit"]').click();await expect(page.locator('dialog')).not.toBeVisible();await page.goto(base+'/club.html?offline=1#tournament/pairing');
   await page.getByRole('button',{name:'Add team',exact:true}).click();await page.getByRole('button',{name:'Add team',exact:true}).click();
   for(let i=0;i<8;i++){await rosterPlayer(seed.players[i].name).click();await page.locator('.pair-slot').nth(i).click();}

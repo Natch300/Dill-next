@@ -382,6 +382,11 @@
 .court-check-in-tools .btn {
   white-space: nowrap;
 }
+.court-head .court-use-badge {
+  background: var(--soft);
+  color: var(--ink);
+  border-color: var(--line);
+}
 
 .court-check-in-bar .btn,
 .court-line-link {

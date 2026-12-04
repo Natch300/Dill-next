@@ -123,6 +123,56 @@
   .staff-score-page .scoring-controls > .scorer-actions { justify-content: space-between; }
 }
 
+.tournament-court-fields {
+  min-inline-size: 0;
+  margin: 0 0 18px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.tournament-court-fields legend {
+  padding-inline: 4px;
+  font-size: .9rem;
+  font-weight: 700;
+}
+.tournament-court-modes,
+.tournament-court-list:not([hidden]) {
+  display: grid;
+  gap: 8px;
+}
+.tournament-court-fields p {
+  margin: 10px 0 0;
+  font-size: .85rem;
+}
+.tournament-court-list {
+  min-inline-size: 0;
+  margin: 12px 0 0;
+  border: 0;
+  padding: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
+}
+.tournament-court-list legend { margin-bottom: 8px; }
+.tournament-court-fields label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.tournament-court-fields label:has(input:checked) {
+  background: var(--soft);
+  border-color: var(--green);
+}
+.tournament-court-fields input {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--green);
+}
+
 .picker-trigger, .qr-result input {
   min-height: 48px;
   border-color: var(--control-edge);

@@ -39,6 +39,13 @@ export function retireLegacyModes(state) {
 }
 export const player = (s, id) => s.players.find(p => p.id === id);
 export const activeMatch = (s, court) => s.matches.find(m => m.id === court.matchId);
+const tournamentOngoing = tournament => ['registration', 'active'].includes(tournament?.status);
+export function tournamentUsesCourt(s, courtId) {
+  return tournamentOngoing(s.tournament) && (s.tournament.courtIds?.includes(courtId) ?? true);
+}
+export function openPlayUsesCourt(s, courtId) {
+  return !(tournamentOngoing(s.tournament) && s.tournament.courtIds?.includes(courtId));
+}
 export const openCourtTarget = court => court?.openTarget ?? defaultOpenTarget;
 export function openPlayRules(s, match) {
   const court = s.courts.find(item => item.id === match.courtId);
@@ -48,6 +55,41 @@ export function openPlayRules(s, match) {
 }
 const active = s => s.matches.filter(m => m.courtId && !['final', 'cancelled'].includes(m.status));
 export const busyPlayers = s => new Set(active(s).flatMap(m => m.sides.flatMap(e => e?.playerIds ?? [])));
+function courtEligibleFor(s, mode, courtId) {
+  return mode === 'tournament' ? tournamentUsesCourt(s, courtId) : openPlayUsesCourt(s, courtId);
+}
+function checkCourtUse(s, mode, court) {
+  if (courtEligibleFor(s, mode, court.id)) return;
+  if (mode === 'open') fail(`${court.name} is reserved for the tournament. Choose another Open Play court.`);
+  if (!tournamentOngoing(s.tournament)) fail('This tournament is no longer active.');
+  fail(`${court.name} is outside this tournament’s selected courts.`);
+}
+function setTournamentCourts(s, courtIds) {
+  if (courtIds === null) {
+    delete s.tournament.courtIds;
+    return;
+  }
+  if (!Array.isArray(courtIds) || !courtIds.length || new Set(courtIds).size !== courtIds.length ||
+      courtIds.some(id => !s.courts.some(court => court.id === id))) {
+    fail('Choose one or more different courts for the tournament.');
+  }
+  s.tournament.courtIds = [...courtIds];
+}
+function updateTournamentResult(s, match, result) {
+  const tournament = s.tournament;
+  if (!tournament || tournament.id !== match.eventId) fail('Choose a match from the current tournament.');
+  correctTournament(tournament, s.matches, match, result);
+  if (!tournament.courtIds) return;
+  const games = s.matches.filter(game => game.eventId === tournament.id);
+  const completed = games.every(game => ['final', 'bye', 'void'].includes(game.status))
+    && (!hasPlayoffs(tournament) || games.some(game => game.section === 'Playoffs'));
+  if (!completed && tournament.status === 'completed') {
+    // A court may have been removed after the event. Keep whichever reserved courts still exist.
+    tournament.courtIds = tournament.courtIds.filter(id => s.courts.some(court => court.id === id));
+    if (!tournament.courtIds.length) delete tournament.courtIds;
+  }
+  tournament.status = completed ? 'completed' : 'active';
+}
 export function eligible(s, mode = 'open', courtId) {
   const busy = busyPlayers(s);
   return queueEntries(s, mode, courtId)
@@ -60,7 +102,7 @@ export function clearableOpenEntries(s, courtId) {
     ['waiting', 'paused'].includes(entry.status) && entryPlayers(entry).every(id => !busy.has(id)));
 }
 export function nextGroup(s, courtId) {
-  const waiting = eligible(s, 'open', courtId), size = s.settings.openSize;
+  const waiting = eligible(s, 'open', courtId).filter(entry => openPlayUsesCourt(s, entry.courtId)), size = s.settings.openSize;
   const scopes = new Map();
   for (const entry of waiting) {
     const scope = entry.courtId ?? null;
@@ -87,15 +129,16 @@ export function estimateWait(s, index = 0, courtId) {
     && (courtId == null || m.playedCourtId === courtId));
   if (games.length < 3) return null;
   const average = games.reduce((sum, m) => sum + (new Date(m.finished) - new Date(m.started)), 0) / games.length / 60000;
-  const courts = courtId == null ? s.courts.filter(c => c.status !== 'closed').length || 1 : 1;
+  const courts = courtId == null ? s.courts.filter(c => c.status !== 'closed' && openPlayUsesCourt(s, c.id)).length || 1 : 1;
   return Math.max(1, Math.round(average * (1 + Math.floor(index / s.settings.openSize)) / courts));
 }
 function entrySide(s, entries) {
   const ids = entries.flatMap(e => e.playerIds);
   return { id: uid(), name: ids.map(id => player(s, id).name).join(' & '), playerIds: ids, entryIds: entries.map(e => e.id) };
 }
-function getCourt(s, id) {
-  const c = id ? s.courts.find(c => c.id === id) : s.courts.find(c => c.status === 'available');
+function getCourt(s, id, mode) {
+  const c = id ? s.courts.find(c => c.id === id) : s.courts.find(c => c.status === 'available' && courtEligibleFor(s, mode, c.id));
+  if (c) checkCourtUse(s, mode, c);
   if (!c || c.status !== 'available' || c.matchId) fail('That court is unavailable. Choose a free court.');
   return c;
 }
@@ -108,6 +151,7 @@ function checkInCourt(s, mode, courtId, playerIds) {
   if (courtId == null) return null;
   const court = s.courts.find(item => item.id === courtId);
   if (!court || court.status === 'closed') fail('This court is closed or unavailable for check-in.');
+  checkCourtUse(s, mode, court);
   const onAnotherCourt = active(s).some(match => match.courtId !== court.id
     && match.sides.some(side => side.playerIds.some(id => playerIds.includes(id))));
   if (onAnotherCourt) fail('A player is already playing on another court.');
@@ -115,7 +159,7 @@ function checkInCourt(s, mode, courtId, playerIds) {
   return court;
 }
 export function nextCourtGroup(s, courtId, scopeOnly = false) {
-  const courts = s.courts.filter(court => (!courtId || court.id === courtId) && court.status === 'available' && !court.matchId);
+  const courts = s.courts.filter(court => (!courtId || court.id === courtId) && court.status === 'available' && !court.matchId && openPlayUsesCourt(s, court.id));
   if (courtId === null) {
     const court = courts.find(item => courtPlayerIds(s, 'open', item.id).size === 0);
     return court ? { court, group: nextGroup(s, null) } : {};
@@ -134,7 +178,8 @@ export function nextCourtGroup(s, courtId, scopeOnly = false) {
   return { court, group: nextGroup(s, null) };
 }
 function assign(s, m, courtId, called = false) {
-  const c = getCourt(s, courtId), busy = busyPlayers(s);
+  if (m.mode === 'tournament' && m.eventId !== s.tournament?.id) fail('Choose a match from the current tournament.');
+  const c = getCourt(s, courtId, m.mode), busy = busyPlayers(s);
   if (m.sides.some(e => !e)) fail('Both sides must be known before assigning a court.');
   const ids = m.sides.flatMap(entryPlayers);
   if (ids.some(id => busy.has(id))) fail('A player is already assigned to another court.');
@@ -177,7 +222,7 @@ export function dispatch(input, command, payload = {}) {
       if (!Array.isArray(ids) || ids.length < 1 || ids.length > 2 || new Set(ids).size !== ids.length || ids.some(id => !player(s, id))) fail('Choose distinct registered players.');
       if (!Object.hasOwn(modes, mode)) fail('Choose a play mode.');
       if (mode === 'tournament') {
-        if (!s.tournament || (p.eventId && p.eventId !== s.tournament.id)) fail('This tournament is no longer active.');
+        if (!tournamentOngoing(s.tournament) || (p.eventId && p.eventId !== s.tournament.id)) fail('This tournament is no longer active.');
         if (!p.courtId) fail('Choose a court for tournament check-in.');
       }
       const singles = mode === 'open' ? s.settings.openSize === 2 : mode === 'tournament' && s.tournament.division.includes('singles');
@@ -281,7 +326,7 @@ export function dispatch(input, command, payload = {}) {
     }
     case 'call-selected':
     case 'call-next': {
-      if (p.courtId) getCourt(s, p.courtId);
+      if (p.courtId) getCourt(s, p.courtId, 'open');
       let court, group;
       if (command === 'call-selected') {
         const waiting = eligible(s);
@@ -292,9 +337,9 @@ export function dispatch(input, command, payload = {}) {
           fail('Choose entries from the same court queue.');
         }
         const sharedCourt = scope === null && !p.courtId
-          ? s.courts.find(c => c.status === 'available' && !c.matchId && !courtPlayerIds(s, 'open', c.id).size)?.id
+          ? s.courts.find(c => c.status === 'available' && !c.matchId && openPlayUsesCourt(s, c.id) && !courtPlayerIds(s, 'open', c.id).size)?.id
           : undefined;
-        court = getCourt(s, p.courtId || scope || sharedCourt);
+        court = getCourt(s, p.courtId || scope || sharedCourt, 'open');
         if (scope === null && courtPlayerIds(s, 'open', court.id).size) fail('Choose a court without a court-specific queue for a shared group.');
       } else {
         ({ court, group } = nextCourtGroup(s, p.courtId, p.scopeOnly));
@@ -370,7 +415,7 @@ export function dispatch(input, command, payload = {}) {
       const playedCourtId = m.courtId;
       if (playedCourtId) m.playedCourtId = playedCourtId;
       release(s, m);
-      if (m.mode === 'tournament') { correctTournament(s.tournament, s.matches, m, result); break; }
+      if (m.mode === 'tournament') { updateTournamentResult(s, m, result); break; }
       m.rules = rules;
       m.result = result; m.status = 'final'; m.winner = result ? m.sides[result[0] > result[1] ? 0 : 1].id : null;
       if (m.mode === 'open') {
@@ -396,13 +441,16 @@ export function dispatch(input, command, payload = {}) {
     }
     case 'edit-result': {
       if (m.mode !== 'tournament' || m.status !== 'final') fail('Only completed tournament scores can be corrected here.');
-      correctTournament(s.tournament, s.matches, m, p.result); break;
+      updateTournamentResult(s, m, p.result); break;
     }
     case 'settings': {
       if(p.sessionTitle!==undefined){const title=String(p.sessionTitle).trim();if(!title||title.length>100)fail('Use a session name from 1 to 100 characters.');s.session.title=title;}
       const count = Number(p.courts ?? s.courts.length);
       if (!Number.isInteger(count) || count < 1 || count > 8) fail('Choose 1–8 courts.');
       if (s.courts.slice(count).some(c => c.matchId)) fail('Finish or release active games before removing their courts.');
+      if (s.courts.slice(count).some(court => !openPlayUsesCourt(s, court.id))) {
+        fail('Change the tournament’s selected courts before removing a reserved court.');
+      }
       if (s.courts.slice(count).some(court => Object.keys(modes).some(mode => queueEntries(s, mode, court.id).length))) {
         fail('Move or remove checked-in players before removing their courts.');
       }
@@ -433,10 +481,17 @@ export function dispatch(input, command, payload = {}) {
       if (s.tournament) s.events.push(structuredClone(s.tournament));
       s.courtCheckIns = [];
       s.tournament = { id: uid(), name: String(p.name || 'Dill Next Cup').slice(0, 80), format: p.format || 'single', division: p.division || 'Open doubles', target: Number(p.target || 11), margin: Number(p.margin || 2), start: p.start || '', end: p.end || '', pools: Number(p.pools || 2), qualify: Number(p.qualify || 2), entrants: [], status: 'registration', qualifiers: [] };
+      if (p.courtIds !== undefined) setTournamentCourts(s, p.courtIds);
       setThirdPlace(s.tournament,p.playForThird===undefined?false:p.playForThird);
       s.tournament.roundTargets={early:Number(p.earlyTarget??s.tournament.target),semifinal:Number(p.semifinalTarget??s.tournament.target),final:Number(p.finalTarget??s.tournament.target)};
       validateTournamentRules(s.tournament.roundTargets,s.tournament.margin);
       if (s.tournament.start && s.tournament.end && new Date(s.tournament.end) < new Date(s.tournament.start)) fail('End must be on or after start.'); break;
+    }
+    case 'tournament-courts': {
+      const t = s.tournament;
+      if (!tournamentOngoing(t) || t.id !== p.eventId) fail('Open the current tournament to change its courts.');
+      setTournamentCourts(s, p.courtIds);
+      break;
     }
     case 'tournament-scoring': {
       const t=s.tournament;if(!t||p.eventId!==t.id)fail('Open the current tournament scoring settings.');
@@ -541,6 +596,22 @@ export function validateState(s) {
     for (const id of m.sides.flatMap(side => side.playerIds)) { if (participants.has(id)) fail('Player is already on a court.'); participants.add(id); }
   }
   const courts = new Set(s.courts.map(court => court.id));
+  if (tournamentOngoing(s.tournament) && s.tournament.courtIds !== undefined) {
+    const selection = s.tournament.courtIds;
+    if (!Array.isArray(selection) || !selection.length || new Set(selection).size !== selection.length ||
+        selection.some(id => !courts.has(id))) fail('Choose one or more different courts for the tournament.');
+    for (const court of s.courts) {
+      const match = activeMatch(s, court);
+      if (match && !courtEligibleFor(s, match.mode, court.id)) {
+        fail(`Finish or release the active ${modes[match.mode]} game on ${court.name} before changing the tournament courts.`);
+      }
+      for (const mode of Object.keys(modes)) {
+        if (!courtEligibleFor(s, mode, court.id) && queueEntries(s, mode, court.id).length) {
+          fail(`Move or remove ${modes[mode]} check-ins on ${court.name} before changing the tournament courts.`);
+        }
+      }
+    }
+  }
   for (const mode of Object.keys(modes)) {
     const checkedIn = new Set();
     for (const entry of queueEntries(s, mode)) {

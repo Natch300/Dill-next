@@ -1,7 +1,7 @@
 import {config} from '../config.js';
 import {isLiveMode} from './runtime-mode.js';
 import {OFFLINE_KEY,LEGACY_KEY,emptyOfflineState,migrateOfflineState} from './offline-state.js';
-import {emptyState,dispatch,modes,retireLegacyModes} from './engine.js';
+import {emptyState,dispatch,modes,retireLegacyModes,openPlayUsesCourt,tournamentUsesCourt} from './engine.js';
 import {courtCheckIn} from './court-queues.js';
 import {PLATFORM_KEY,SESSION_KEY,clubStorageKey,memberRole} from './platform-domain.js';
 const INVITES='jn-day-invites';
@@ -17,7 +17,10 @@ function inviteScope(record){
 function verifyCourtScope(state,scope,sessionId){
   if(sessionId&&sessionId!==state.session.id)throw new Error('This court check-in link has expired. Ask the organizer for a current code.');
   if(!state.courts.some(court=>court.id===scope.courtId))throw new Error('This court check-in link has expired. The court is no longer in this session.');
-  if(scope.mode==='tournament'&&scope.eventId!==state.tournament?.id)throw new Error('This tournament check-in link has expired. Ask for the current event code.');
+  const allowed=scope.mode==='tournament'
+    ?scope.eventId===state.tournament?.id&&tournamentUsesCourt(state,scope.courtId)
+    :openPlayUsesCourt(state,scope.courtId);
+  if(!allowed)throw new Error('This court check-in link has expired. Ask the organizer for a current code.');
 }
 
 export class ClubStore extends EventTarget{
@@ -270,6 +273,7 @@ export class ClubStore extends EventTarget{
       if(!court||court.status==='closed')throw new Error('Open this court before creating a check-in code.');
       const eventId=scope.mode==='tournament'?book.tournament?.id:null;
       if(scope.mode==='tournament'&&!eventId)throw new Error('Create a tournament before creating its check-in code.');
+      verifyCourtScope(book,{...scope,eventId});
       Object.assign(invite,{court_id:scope.courtId,play_mode:scope.mode,event_id:eventId,session_id:book.session.id});
     }
     const save=()=>{

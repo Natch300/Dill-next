@@ -16,6 +16,7 @@
     "test:court-queues": "node scripts/test-court-queues-browser.mjs",
     "test:called-open-play": "node scripts/test-called-open-play-browser.mjs",
     "test:staff-scoring": "node scripts/test-staff-scoring-browser.mjs",
+    "test:tournament-courts": "node scripts/test-tournament-courts-browser.mjs",
     "test:platform": "node scripts/test-open-play-browser.mjs",
     "test:offline": "node scripts/test-offline-browser.mjs",
     "test:pairing": "node scripts/test-pairing-browser.mjs",

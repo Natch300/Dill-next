@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, queueEntries } from '../js/court-queues.js';
-import { clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, retireLegacyModes } from '../js/engine.js';
+import { clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, openPlayUsesCourt, retireLegacyModes, tournamentUsesCourt } from '../js/engine.js';
 
 function roster(count) {
   let state = emptyState();
@@ -315,4 +315,111 @@ test('tournament arrivals stay separate from registration and expire with the ev
   state = dispatch(state, 'new-tournament', { confirm: true });
   assert.deepEqual(state.courtCheckIns, []);
   assert.throws(() => dispatch(state, 'join', { mode: 'tournament', courtId: first, eventId: event, playerIds: [ids[0]] }), /no longer active/);
+});
+
+test('a reserved tournament court keeps its check-ins and matches separate from Open Play', () => {
+  let state = roster(7);
+  const [first, second] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  state = dispatch(state, 'new-tournament', { division: 'Open singles', courtIds: [first] });
+  const eventId = state.tournament.id;
+  assert.equal(tournamentUsesCourt(state, first), true);
+  assert.equal(tournamentUsesCourt(state, second), false);
+  assert.equal(openPlayUsesCourt(state, first), false);
+  assert.equal(openPlayUsesCourt(state, second), true);
+  assert.throws(() => checkIn(state, 'open', first, [ids[0]]), /reserved for the tournament/i);
+  assert.throws(() => checkIn(state, 'tournament', second, [ids[0]]), /selected courts/i);
+  state = checkIn(state, 'tournament', first, [ids[0]]);
+  const [arrival] = state.courtCheckIns;
+  assert.throws(() => dispatch(state, 'queue-action', { mode: 'tournament', id: arrival.id, action: 'move-court', courtId: second }), /selected courts/i);
+  for (const id of ids.slice(2, 6)) state = checkIn(state, 'open', null, [id]);
+  const [waiting] = state.open;
+  assert.throws(() => dispatch(state, 'queue-action', { mode: 'open', id: waiting.id, action: 'move-court', courtId: first }), /reserved for the tournament/i);
+  assert.throws(() => dispatch(state, 'call-next', { courtId: first }), /reserved for the tournament/i);
+  assert.deepEqual(nextCourtGroup(state, first), {});
+  assert.equal(nextCourtGroup(state).court.id, second);
+  state = dispatch(state, 'call-selected', { entryIds: state.open.map(entry => entry.id) });
+  assert.equal(state.matches.at(-1).courtId, second);
+
+  for (const id of ids.slice(0, 2)) state = dispatch(state, 'register-entrant', { playerIds: [id] });
+  state = dispatch(state, 'generate-tournament');
+  const { id: matchId } = state.matches.at(-1);
+  assert.throws(() => dispatch(state, 'assign-match', { matchId, courtId: second }), /selected courts/i);
+  assert.throws(() => dispatch(state, 'start-score', { matchId, courtId: second }), /selected courts/i);
+  state = dispatch(state, 'start-score', { matchId, courtId: first });
+  assert.equal(state.matches.at(-1).courtId, first);
+  assert.equal(state.tournament.id, eventId);
+});
+
+test('tournament court changes protect check-ins, games and valid court selection', () => {
+  let state = roster(5);
+  const [first, second, third] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  state = checkIn(state, 'open', third, [ids[0]]);
+  state = dispatch(state, 'new-tournament', { division: 'Open singles' });
+  const eventId = state.tournament.id;
+  const select = (current, courtIds) => dispatch(current, 'tournament-courts', { eventId, courtIds });
+  for (const courtIds of [[], ['missing'], [first, first]]) {
+    assert.throws(() => select(state, courtIds), /choose one or more different courts/i);
+  }
+  assert.throws(() => select(state, [third]), /move or remove Open Play check-ins/i);
+  state = checkIn(state, 'tournament', second, [ids[0]]);
+  assert.throws(() => select(state, [first]), /move or remove Tournament check-ins/i);
+  state = select(state, [first, second]);
+  assert.throws(() => dispatch(state, 'settings', { courts: 1 }), /selected courts/i);
+  for (const id of ids.slice(1)) state = checkIn(state, 'open', null, [id]);
+  // Court 3 has its own scoped queue, and Courts 1 and 2 are reserved.
+  assert.throws(() => dispatch(state, 'call-next', { courtId: null, scopeOnly: true }), /eligible/i);
+  state = dispatch(state, 'queue-action', { mode: 'open', id: state.open[0].id, action: 'remove' });
+  state = dispatch(state, 'call-next', { courtId: null, scopeOnly: true });
+  assert.equal(state.matches.at(-1).courtId, third);
+  assert.throws(() => select(state, [first, second, third]), /finish or release the active Open Play game/i);
+  state = select(state, null);
+  assert.equal(state.tournament.courtIds, undefined);
+  assert.equal(openPlayUsesCourt(state, second), true);
+  assert.equal(tournamentUsesCourt(state, third), true);
+});
+
+test('the last tournament result releases the reserved courts and allows a safe reopen', () => {
+  let state = roster(3);
+  const courtId = state.courts[0].id;
+  const ids = state.players.map(player => player.id);
+  state = dispatch(state, 'new-tournament', { division: 'Open singles', courtIds: [courtId] });
+  state = checkIn(state, 'tournament', courtId, [ids[0]]);
+  for (const id of ids.slice(0, 2)) state = dispatch(state, 'register-entrant', { playerIds: [id] });
+  state = dispatch(state, 'generate-tournament');
+  const { id: matchId } = state.matches.at(-1);
+  state = dispatch(state, 'assign-match', { matchId });
+  assert.equal(state.matches.at(-1).courtId, courtId);
+  state = dispatch(state, 'save-result', { matchId, result: [11, 0] });
+  assert.equal(state.tournament.status, 'completed');
+  assert.deepEqual(state.tournament.courtIds, [courtId]);
+  assert.equal(openPlayUsesCourt(state, courtId), true);
+  assert.equal(tournamentUsesCourt(state, courtId), false);
+  assert.throws(() => checkIn(state, 'tournament', courtId, [ids[2]]), /no longer active/i);
+  state = checkIn(state, 'open', courtId, [ids[2]]);
+  assert.throws(() => dispatch(state, 'edit-result', { matchId, result: null }), /move or remove Open Play check-ins/i);
+  assert.deepEqual(state.matches.at(-1).result, [11, 0]);
+
+  state = dispatch(state, 'queue-action', { mode: 'open', id: state.open[0].id, action: 'remove' });
+  state = dispatch(state, 'edit-result', { matchId, result: null });
+  assert.equal(state.tournament.status, 'active');
+  assert.equal(openPlayUsesCourt(state, courtId), false);
+  assert.equal(state.matches.at(-1).status, 'ready');
+});
+
+test('pool games keep their courts reserved until the playoff final is saved', () => {
+  let state = roster(6);
+  const courtId = state.courts[0].id;
+  state = dispatch(state, 'new-tournament', { division: 'Open singles', format: 'pool', courtIds: [courtId] });
+  for (const { id } of state.players) state = dispatch(state, 'register-entrant', { playerIds: [id] });
+  state = dispatch(state, 'generate-tournament');
+  for (const match of state.matches) state = dispatch(state, 'save-result', { matchId: match.id, result: [11, 0] });
+  assert.equal(state.tournament.status, 'active');
+  assert.equal(openPlayUsesCourt(state, courtId), false);
+  for (const match of state.matches.filter(game => game.section === 'Playoffs')) {
+    state = dispatch(state, 'save-result', { matchId: match.id, result: [11, 0] });
+  }
+  assert.equal(state.tournament.status, 'completed');
+  assert.equal(openPlayUsesCourt(state, courtId), true);
 });
