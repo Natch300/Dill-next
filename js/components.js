@@ -92,7 +92,7 @@ export function field(name, label, type = 'text', value = '', extra = '') {
   return `<div class="field"><label for="field-${name}">${escapeHTML(label)}</label>${control}</div>`;
 }
 export function stepper(name, label, value, min = 0, max = 99) {
-  return `<div class="field"><label for="field-${name}">${escapeHTML(label)}</label><div class="stepper"><button type="button" data-step="-1" aria-label="Decrease ${escapeHTML(label)}">−</button><input name="${name}" id="field-${name}" type="number" inputmode="numeric" min="${min}" max="${max}" value="${value}"><button type="button" data-step="1" aria-label="Increase ${escapeHTML(label)}">+</button></div></div>`;
+  return `<div class="field"><label for="field-${name}">${escapeHTML(label)}</label><div class="stepper"><button type="button" data-step="-1" aria-label="Decrease ${escapeHTML(label)}">−</button><input name="${name}" id="field-${name}" type="number" inputmode="numeric" min="${min}" ${max===null?'required':`max="${max}"`} value="${value}"><button type="button" data-step="1" aria-label="Increase ${escapeHTML(label)}">+</button></div></div>`;
 }
 export function formatDate(value, includeTime = true) { return value ? new Intl.DateTimeFormat('en-PH', { timeZone: 'Asia/Manila', month: 'short', day: 'numeric', year: 'numeric', ...(includeTime ? { hour: 'numeric', minute: '2-digit' } : {}) }).format(new Date(value)) : 'Not scheduled'; }
 export function contrastText(hex) {
@@ -282,7 +282,12 @@ export function setupComponents(root = document) {
       return;
     }
     const step = event.target.closest('[data-step]');
-    if (step) { const input = step.parentElement.querySelector('input'); const n = Number(input.value) + Number(step.dataset.step); input.value = Math.min(Number(input.max), Math.max(Number(input.min), n)); input.dispatchEvent(new Event('input', { bubbles: true })); }
+    if (step) {
+      const input = step.parentElement.querySelector('input');
+      const next = Math.max(Number(input.min), Number(input.value) + Number(step.dataset.step));
+      input.value = input.max === '' ? next : Math.min(Number(input.max), next);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
   });
 }
 

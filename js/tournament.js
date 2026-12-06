@@ -9,18 +9,31 @@ const ref = (m, outcome = 'winner') => ({ match: m.id, outcome });
 const direct = entrant => ({ entrant: entrant?.id ?? null });
 
 export function tournamentStage(t,m,matches){
+  if(m.thirdPlace)return 'thirdPlace';
   if(m.section==='Pool play')return 'early';
   if(m.section==='Finals')return 'final';
   const last=Math.max(...matches.filter(g=>g.eventId===t.id&&g.section===m.section).map(g=>g.round));
   if(t.format==='double')return m.round===last?'semifinal':'early';
   return m.round===last?'final':m.round===last-1?'semifinal':'early';
 }
+export function tournamentTarget(t, stage) {
+  return t.roundTargets?.[stage] ?? (stage === 'thirdPlace' ? t.roundTargets?.final : undefined) ?? t.target;
+}
 export function tournamentRules(t,m,matches){
   if(m.rules)return {...m.rules};
-  return {target:t.roundTargets?.[tournamentStage(t,m,matches)]??t.target,margin:t.margin};
+  if(m.scoring)return {target:m.scoring.target,margin:m.scoring.margin};
+  return {target:tournamentTarget(t,tournamentStage(t,m,matches)),margin:t.margin};
 }
 export function validateTournamentRules(targets,margin){
   if(Object.values(targets).some(n=>!Number.isInteger(n)||n<1||n>99)||!Number.isInteger(margin)||margin<1||margin>5)throw new Error('Use point targets from 1 to 99 and a win margin from 1 to 5.');
+}
+
+export function tournamentStatus(tournament, matches) {
+  if (tournament?.status !== 'active') return tournament?.status;
+  const games = matches.filter(game => game.eventId === tournament.id);
+  const finished = games.length > 0 && games.every(game => ['final', 'bye', 'void'].includes(game.status));
+  const playoffsReady = !hasPlayoffs(tournament) || games.some(game => game.section === 'Playoffs');
+  return finished && playoffsReady ? 'completed' : 'active';
 }
 
 function game(t, label, round, section, sources, pool = null) {
@@ -150,6 +163,42 @@ export function standings(t, matches, pool = null) {
   }
   rows.forEach(r => { r.diff = r.pf - r.pa; });
   return rows.sort((a, b) => b.wins - a.wins || b.diff - a.diff || b.pf - a.pf || a.seed - b.seed);
+}
+
+export function tournamentPodium(tournament, matches) {
+  if (tournamentStatus(tournament, matches) !== 'completed') return [];
+  const games = matches.filter(match => match.eventId === tournament.id);
+  const place = (entrant, position) => ({place: position, name: entrant.name, playerIds: [...entrant.playerIds]});
+  if (tournament.format === 'round') {
+    const latest = new Map();
+    for (const match of games) {
+      if (match.status !== 'final' || match.section !== 'Pool play') continue;
+      const finishedAt = Date.parse(match.finished) || 0;
+      for (const side of match.sides) {
+        if (!latest.has(side.id) || latest.get(side.id).finishedAt <= finishedAt) {
+          latest.set(side.id, {side, finishedAt});
+        }
+      }
+    }
+    return standings(tournament, games).slice(0, 3).filter(entrant => latest.has(entrant.id))
+      .map((entrant, index) => place(latest.get(entrant.id).side, index + 1));
+  }
+
+  const section = tournament.format === 'double' ? 'Finals' : hasPlayoffs(tournament) ? 'Playoffs' : 'Winners';
+  const decidingGame = games.reduce((latest, match) => {
+    if (match.section !== section || match.thirdPlace || match.status === 'void') return latest;
+    return !latest || match.round > latest.round ? match : latest;
+  }, null);
+  if (decidingGame?.status !== 'final' || !decidingGame.result) return [];
+  const champion = decidingGame.sides.find(side => side?.id === decidingGame.winner);
+  const runnerUp = decidingGame.sides.find(side => side && side.id !== decidingGame.winner);
+  if (!champion || !runnerUp) return [];
+
+  const podium = [place(champion, 1), place(runnerUp, 2)];
+  const bronzeMatch = games.find(match => match.section === section && match.thirdPlace && match.status === 'final' && match.result);
+  const bronze = bronzeMatch?.sides.find(side => side?.id === bronzeMatch.winner);
+  if (bronze && bronze.id !== champion.id && bronze.id !== runnerUp.id) podium.push(place(bronze, 3));
+  return podium;
 }
 
 export function seedPlayoffs(t, matches) {

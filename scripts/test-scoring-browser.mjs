@@ -38,25 +38,39 @@ try{
   await final.getByRole('button',{name:'Live scoring',exact:true}).click();await expect(page.locator('#start-score-form')).toContainText('To 21 points');await page.locator('#start-score-form [type="submit"]').click();await expect(page.locator('.scoring-rule')).toContainText('To 21');await page.locator('.wide-scorer').getByRole('button',{name:'Report final score',exact:true}).click();
   await page.locator('[name="a"]').fill('11');await page.locator('[name="b"]').fill('0');await page.locator('#report-form [type="submit"]').click();await expect(page.locator('#report-form .form-error')).toContainText('21');
   await page.locator('[name="a"]').fill('21');await page.locator('[name="b"]').fill('19');await page.locator('#report-form [type="submit"]').click();await expect(page.locator('dialog')).not.toBeVisible();state=(await read()).state;assert.deepEqual(state.matches.find(m=>m.round===3).result,[21,19]);assert.deepEqual(errors,[]);console.log('PASS finals use 21 for both live scoring and manual reporting');
+  const eventBadge=page.locator('.event-summary').getByText('Completed',{exact:true});
+  await expect(eventBadge).toBeVisible();
+  assert.equal(state.tournament.status,'completed');
+  assert.equal(state.tournament.courtIds,undefined);
+  state.tournament.status='active';
+  await setFixture(state);
+  await page.reload();
+  await expect(eventBadge).toBeVisible();
+  console.log('PASS a completed shared-court event and an older completed save both show Completed');
 
   // Start with the same roster and a new event so the option is exercised through the organizer form.
   await setFixture(seed);
   await page.reload();
   await page.locator('[data-action="new-event"]').first().click();
   const thirdPlaceToggle=page.getByRole('checkbox',{name:'Play a third-place match'});
+  const thirdPlaceTarget=page.locator('dialog [name="thirdPlaceTarget"]');
   await expect(thirdPlaceToggle).toBeVisible();
   await expect(thirdPlaceToggle).not.toBeChecked();
+  await expect(thirdPlaceTarget).toBeHidden();
   const formatPicker=page.locator('#event-form .picker').filter({has:page.locator('[name="format"]')});
   await formatPicker.locator('.picker-trigger').click();
   await formatPicker.getByRole('option',{name:/Round Robin/}).click();
   await expect(thirdPlaceToggle).toBeHidden();
+  await expect(thirdPlaceTarget).toBeHidden();
   await formatPicker.locator('.picker-trigger').click();
   await formatPicker.getByRole('option',{name:/Single Elimination/}).click();
   await thirdPlaceToggle.check();
+  await thirdPlaceTarget.fill('13');
   await page.locator('#event-form [type="submit"]').click();
   await expect(page.locator('dialog')).not.toBeVisible();
   state=(await read()).state;
   assert.equal(state.tournament.playForThird,true);
+  assert.equal(state.tournament.roundTargets.thirdPlace,13);
   await page.getByRole('button',{name:'Scoring settings',exact:true}).click();
   await expect(thirdPlaceToggle).toBeChecked();
   await thirdPlaceToggle.uncheck();
@@ -65,6 +79,7 @@ try{
   assert.equal((await read()).state.tournament.playForThird,false);
   await page.getByRole('button',{name:'Scoring settings',exact:true}).click();
   await thirdPlaceToggle.check();
+  await thirdPlaceTarget.fill('17');
   await page.locator('#tournament-scoring-form [type="submit"]').click();
   await expect(page.locator('dialog')).not.toBeVisible();
   state=(await read()).state;
@@ -88,39 +103,58 @@ try{
   await expect(bronze).toContainText('Loser of semifinal W1.1');
   await expect(bronze).toContainText('Loser of semifinal W1.2');
   const semifinalLosers=[];
+  const reportResult=async(a,b)=>{
+    await page.locator('#report-form [name="a"]').fill(String(a));
+    await page.locator('#report-form [name="b"]').fill(String(b));
+    await page.locator('#report-form [type="submit"]').click();
+  };
   for(const [index,result] of [[0,[15,0]],[1,[0,15]]]){
     const label=`W1.${index+1}`;
     const semifinal=page.locator('.bracket .match-card').filter({has:page.getByText(label,{exact:true})});
     const match=(await read()).state.matches.find(game=>game.label===label);
     semifinalLosers.push(match.sides[index===0?1:0]);
     await semifinal.getByRole('button',{name:'Report final score',exact:true}).click();
-    await page.locator('#report-form [name="a"]').fill(String(result[0]));
-    await page.locator('#report-form [name="b"]').fill(String(result[1]));
-    await page.locator('#report-form [type="submit"]').click();
+    await reportResult(...result);
     await expect(page.locator('dialog')).not.toBeVisible();
   }
   for(const loser of semifinalLosers)await expect(bronze).toContainText(loser.name);
   await page.getByRole('button',{name:'Scoring settings',exact:true}).click();
   await expect(thirdPlaceToggle).toBeHidden();
-  await page.locator('dialog').press('Escape');
-
-  await bronze.getByRole('button',{name:'Live scoring',exact:true}).click();
-  await expect(page.locator('#start-score-form')).toContainText('To 21 points');
-  await page.locator('#start-score-form [type="submit"]').click();
-  await page.locator('.wide-scorer').getByRole('button',{name:'Report final score',exact:true}).click();
-  await page.locator('#report-form [name="a"]').fill('19');
-  await page.locator('#report-form [name="b"]').fill('21');
-  await page.locator('#report-form [type="submit"]').click();
+  await expect(thirdPlaceTarget).toHaveValue('17');
+  await thirdPlaceTarget.fill('19');
+  await page.locator('#tournament-scoring-form [type="submit"]').click();
   await expect(page.locator('dialog')).not.toBeVisible();
+
+  const titleMatch=page.locator('.bracket .match-card').filter({has:page.getByText('W2.1',{exact:true})});
+  await expect(titleMatch.locator('.match-target')).toHaveText('To 21 · win by 2');
+  await titleMatch.getByRole('button',{name:'Report final score',exact:true}).click();
+  await reportResult(21,19);
+  await expect(page.locator('dialog')).not.toBeVisible();
+  await expect(page.locator('.event-summary').getByText('In progress',{exact:true})).toBeVisible();
+  assert.equal((await read()).state.tournament.status,'active');
+
+  await expect(bronze.locator('.match-target')).toHaveText('To 19 · win by 2');
+  await bronze.getByRole('button',{name:'Live scoring',exact:true}).click();
+  await expect(page.locator('#start-score-form')).toContainText('To 19 points');
+  await page.locator('#start-score-form [type="submit"]').click();
+  await expect(page.locator('.scoring-rule')).toContainText('To 19');
+  await page.locator('.wide-scorer').getByRole('button',{name:'Report final score',exact:true}).click();
+  await reportResult(15,17);
+  await expect(page.locator('#report-form .form-error')).toContainText('19');
+  await reportResult(17,19);
+  await expect(page.locator('dialog')).not.toBeVisible();
+  await expect(eventBadge).toBeVisible();
   await page.setViewportSize({width:390,height:844});
   await page.reload();
   await page.getByRole('button',{name:'Next round',exact:true}).click();
   await expect(bronze).toBeVisible();
   await expect(bronze.locator('.bracket-side.won')).toContainText(semifinalLosers[1].name);
   await expect(bronze.locator('.bracket-side.won')).toContainText('Third place');
-  const bronzeResult=(await read()).state.matches.find(match=>match.thirdPlace);
-  assert.deepEqual(bronzeResult.result,[19,21]);
+  const completedState=(await read()).state;
+  const bronzeResult=completedState.matches.find(match=>match.thirdPlace);
+  assert.equal(completedState.tournament.status,'completed');
+  assert.deepEqual(bronzeResult.result,[17,19]);
   assert.equal(bronzeResult.winner,semifinalLosers[1].id);
   assert.deepEqual(errors,[]);
-  console.log('PASS optional third-place match feeds semifinal losers, uses the finals target and saves the bronze winner');
+  console.log('PASS third-place scoring uses a separate target and completes the event after the title match');
 }catch(error){await page.screenshot({path:'test-results/scoring-flow-failure.png'});console.error(error);process.exitCode=1;}finally{await browser.close();}

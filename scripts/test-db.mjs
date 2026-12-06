@@ -157,6 +157,7 @@ await db.exec(await readFile('supabase/migrations/004_tournament_scoring.sql','u
 await check('stage targets persist online and validate live, reported, corrected and archived results',async()=>{
   await as(viewer);let state=emptyState();for(let i=0;i<8;i++)state=dispatch(state,'add-player',{name:'Stage '+i,skill:'Intermediate'});
   state=dispatch(state,'new-tournament',{division:'Open singles',earlyTarget:11,semifinalTarget:15,finalTarget:21,playForThird:true});
+  delete state.tournament.roundTargets.thirdPlace;
   state=dispatch(state,'set-tournament-lineup',{eventId:state.tournament.id,rows:state.players.map(p=>({playerIds:[p.id]}))});state=dispatch(state,'generate-tournament');
   const session=await rpc('start_open_play',[state]);let version=session.version;
   const save=async()=>{const result=await rpc('commit_club',[session.club_id,version,state,'stage-scoring']);version=result.version;state=result.payload;};
@@ -173,6 +174,9 @@ await check('stage targets persist online and validate live, reported, corrected
   assert.deepEqual(bronze.sides.map(side=>side.id),bronze.sources.map(source=>state.matches.find(m=>m.id===source.match).loser));
   const bad=structuredClone(state);bad.matches.find(m=>m.id===final.id).result=[11,0];await assert.rejects(rpc('commit_club',[session.club_id,version,bad,'short-final']),/Invalid final score/);
   state=dispatch(state,'edit-result',{matchId:final.id,result:[22,20]});await save();
+  state=dispatch(state,'edit-result',{matchId:bronze.id,result:[22,20]});await save();
+  assert.equal(state.matches.find(m=>m.id===bronze.id).rules.target,21);
+  assert.equal(state.tournament.status,'completed');
   state=dispatch(state,'new-tournament',{confirm:true});await save();assert.equal(state.events.length,1);assert.equal(state.events[0].playForThird,true);
 });
 await check('pool playoffs and substitutions persist online without changing historical participants',async()=>{
@@ -688,6 +692,250 @@ await check('tournament reservations keep Open Play and tournament bookings, che
   await rpc('guest_action',[releasedLink.token,'join',{name:'Open Play now',skill:'Intermediate'}]);
   assert.equal((await rpc('read_board',[releasedLink.token])).payload.open.length,1);
   await assert.rejects(rpc('accept_invite',[oldOpenLink.token]),/expired or been revoked/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/010_direct_pair_matches.sql','utf8'));
+await check('staff finishes a pair booking without moving or adding Open Play queue entries',async()=>{
+  let seed=emptyState();
+  const [bookedCourt,otherCourt]=seed.courts;
+  for(const name of ['Ari','Bea','Cal','Dee','Eli','Fay','Gia']){
+    seed=dispatch(seed,'add-player',{name,skill:'Intermediate'});
+  }
+  const [ari,bea,cal,dee,eli,fay,gia]=seed.players.map(player=>player.id);
+  for(const [courtId,playerIds] of [
+    [bookedCourt.id,[ari,bea]],[bookedCourt.id,[eli,fay]],[bookedCourt.id,[cal]],[otherCourt.id,[gia]]
+  ])seed=dispatch(seed,'join',{mode:'open',courtId,playerIds});
+  seed.open.forEach((entry,index)=>{entry.arrived=(index+1)*100;});
+  const originalQueue=structuredClone(seed.open);
+  const next=dispatch(seed,'book-pair-match',{courtId:bookedCourt.id,sides:[[ari,bea],[cal,dee]]});
+  const game=next.matches.at(-1);
+  assert.equal(game.directPairing,true);
+
+  await as(org);
+  const session=await rpc('start_open_play',[seed]);
+  await rpc('commit_club',[session.club_id,session.version,next,'book-pair-match']);
+  const invite=await rpc('create_open_score_invite',[session.club_id,game.id]);
+  await as(stranger);
+  let board=await rpc('read_open_score',[invite.token]);
+  assert.equal(board.match.id,game.id);
+  assert.deepEqual(board.match.sides.map(side=>side.playerIds),[[ari,bea],[cal,dee]]);
+  const move=async(action,data={})=>{
+    board=await rpc('score_open_match',[invite.token,board.revision,action,data]);
+  };
+  await move('start-score',{serving:0,right:[0,0]});
+  for(let i=0;i<11;i++)await move('rally',{side:0});
+  await move('save-result');
+  assert.deepEqual(board.match.result,[11,0]);
+  assert.equal(board.court.status,'available');
+  await assert.rejects(rpc('read_open_score',[invite.token]),/Scoring link has expired/);
+
+  await as(org);
+  const saved=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  assert.deepEqual(saved.payload.open,originalQueue);
+  assert.deepEqual(saved.payload.courts[1],otherCourt);
+
+  // A later queue-scheduled game still sends its players to the back.
+  let regular=dispatch(saved.payload,'call-next',{courtId:bookedCourt.id});
+  const regularId=regular.matches.at(-1).id;
+  regular=dispatch(regular,'save-result',{matchId:regularId,result:[11,0]});
+  const result=await rpc('commit_club',[session.club_id,saved.version,regular,'save-result']);
+  assert.equal(result.payload.open.find(entry=>entry.playerIds.includes(cal)).arrived,300);
+  assert(result.payload.open.find(entry=>entry.playerIds.includes(ari)).arrived>300);
+});
+await check('shared tournaments use an independent third-place target and complete after the last required result',async()=>{
+  let state=dispatch(emptyState(),'new-tournament',{
+    division:'Open singles',playForThird:true,earlyTarget:11,semifinalTarget:15,finalTarget:21,thirdPlaceTarget:9,
+  });
+  for(const name of ['First Seed','Second Seed','Third Seed','Fourth Seed']){
+    state=dispatch(state,'add-player',{name,skill:'Intermediate'});
+    state=dispatch(state,'register-entrant',{playerIds:[state.players.at(-1).id]});
+  }
+  state=dispatch(state,'generate-tournament');
+  for(const semifinal of state.matches.filter(game=>game.status==='ready')){
+    state=dispatch(state,'save-result',{matchId:semifinal.id,result:[15,0]});
+  }
+  const final=state.matches.find(game=>game.status==='ready'&&!game.thirdPlace);
+  const bronze=state.matches.find(game=>game.thirdPlace);
+  const courtId=state.courts[0].id;
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const invite=await rpc('create_court_invite',[session.club_id,courtId,'tournament',12]);
+  await as(guest);
+  await rpc('accept_invite',[invite.token]);
+  await as(org);
+
+  let version=session.version;
+  const save=async(action)=>{
+    const committed=await rpc('commit_club',[session.club_id,version,state,action]);
+    version=committed.version;
+    state=committed.payload;
+  };
+  state=dispatch(state,'save-result',{matchId:final.id,result:[21,0]});
+  await save('save-result');
+  assert.equal(state.tournament.status,'active');
+  assert.equal(state.matches.find(game=>game.id===final.id).rules.target,21);
+
+  state=dispatch(state,'start-score',{matchId:bronze.id,courtId});
+  await save('start-score');
+  assert.equal(state.matches.find(game=>game.id===bronze.id).scoring.target,9);
+  state=dispatch(state,'tournament-scoring',{
+    eventId:state.tournament.id,earlyTarget:11,semifinalTarget:15,finalTarget:21,thirdPlaceTarget:17,margin:2,
+  });
+  await save('tournament-scoring');
+  assert.equal(state.tournament.roundTargets.thirdPlace,17);
+  for(let i=0;i<9;i++)state=dispatch(state,'rally',{matchId:bronze.id,side:0});
+  state=dispatch(state,'save-result',{matchId:bronze.id});
+  await save('save-result');
+  assert.equal(state.tournament.status,'completed');
+  const scoredBronze=state.matches.find(game=>game.id===bronze.id);
+  assert.equal(scoredBronze.rules.target,9);
+  assert.deepEqual(scoredBronze.result,[9,0]);
+  const invalid=structuredClone(state);
+  invalid.matches.find(game=>game.id===bronze.id).result=[8,0];
+  await assert.rejects(rpc('commit_club',[session.club_id,version,invalid,'invalid-bronze-score']),/Invalid final score/);
+  await as(guest);
+  await assert.rejects(rpc('read_board',[invite.token]),/expired or been revoked/);
+});
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/011_remove_court_limit.sql','utf8'));
+await check('shared sessions can add and use courts beyond eight while keeping court-specific limits',async()=>{
+  const initial=emptyState();
+  const expanded=structuredClone(initial);
+  for(let i=initial.courts.length+1;i<=12;i++){
+    expanded.courts.push({id:crypto.randomUUID(),name:`Court ${i}`,status:'available',matchId:null});
+  }
+  const openCourt=expanded.courts[8];
+  const tournamentCourt=expanded.courts[11];
+
+  await as(org);
+  const session=await rpc('start_open_play',[initial]);
+  const commit=(version,state,action)=>rpc('commit_club',[session.club_id,version,state,action]);
+  const saved=await commit(session.version,expanded,'settings');
+  assert.equal(saved.payload.courts.length,12);
+  assert.deepEqual(saved.payload.courts.slice(0,initial.courts.length),initial.courts);
+  assert.equal((await db.query('select id from public.courts where club_id=$1',[session.club_id])).rows.length,12);
+  await assert.rejects(commit(saved.version,{...expanded,courts:[]},'settings'),/Add at least one court/);
+
+  const reserved=expanded.courts.filter(court=>court.id!==openCourt.id).map(court=>court.id);
+  let state=dispatch(saved.payload,'new-tournament',{division:'Open singles',courtIds:reserved});
+  for(const name of ['Tournament A','Tournament B']){
+    state=dispatch(state,'add-player',{name,skill:'Intermediate'});
+    state=dispatch(state,'register-entrant',{playerIds:[state.players.at(-1).id]});
+  }
+  state=dispatch(state,'generate-tournament');
+  const match=state.matches.at(-1);
+  state=dispatch(state,'assign-match',{matchId:match.id,courtId:tournamentCourt.id});
+  const booked=await commit(saved.version,state,'assign-match');
+  assert.equal(booked.payload.tournament.courtIds.length,11);
+  assert.equal(booked.payload.matches.at(-1).courtId,tournamentCourt.id);
+  await assert.rejects(rpc('create_court_invite',[session.club_id,tournamentCourt.id,'open',12]),/reserved for the tournament/);
+  const link=await rpc('create_court_invite',[session.club_id,openCourt.id,'open',12]);
+  await as(guest);
+  const accepted=await rpc('accept_invite',[link.token]);
+  assert.equal(accepted.court_id,openCourt.id);
+  await rpc('guest_action',[link.token,'join',{name:'Court Nine Player',skill:'Intermediate'}]);
+  const checkedIn=await rpc('read_board',[link.token]);
+  assert.deepEqual(checkedIn.payload.courts,[openCourt]);
+  assert.equal(checkedIn.payload.open[0].courtId,openCourt.id);
+
+  // Verify the database's per-court cap independently of the browser validator.
+  const overCapacity=structuredClone(checkedIn.payload.open);
+  const addedPlayers=Array.from({length:16},(_,i)=>({
+    id:crypto.randomUUID(),name:`Capacity Player ${i+1}`,skill:'Intermediate',
+  }));
+  for(const player of addedPlayers){
+    overCapacity.push({id:crypto.randomUUID(),playerIds:[player.id],courtId:openCourt.id,status:'waiting'});
+  }
+  await as(org);
+  const current=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const fullCourt={...current.payload,open:overCapacity,players:[...current.payload.players,...addedPlayers]};
+  await assert.rejects(commit(current.version,fullCourt,'check-in'),/limit is 16/);
+});
+await check('the existing club creation API accepts larger venues and still rejects zero courts',async()=>{
+  await as(org);
+  const pass=(await rpc('platform_action',['purchase-pass',{}])).pass;
+  const clubData={pass_id:pass.id,name:'Twelve-court venue'};
+  await assert.rejects(rpc('platform_action',['create-club',{...clubData,courts:0}]),/add at least one court/);
+  const created=await rpc('platform_action',['create-club',{...clubData,courts:12}]);
+  const result=(await db.query('select payload from public.club_state where club_id=$1',[created.club.id])).rows[0];
+  assert.equal(result.payload.courts.length,12);
+});
+await check('an Open Play departure updates existing staff scoring links or expires them when the court is released',async()=>{
+  let state=emptyState();
+  const [court,otherCourt]=state.courts;
+  for(const name of ['Alex','Bea','Cal','Dee','Eli','Fay','Gia']){
+    state=dispatch(state,'add-player',{name,skill:'Intermediate'});
+  }
+  const [alex,bea,cal,dee,eli,fay,gia]=state.players.map(player=>player.id);
+  for(const [courtId,playerIds] of [
+    [court.id,[alex,bea]],[court.id,[cal,dee]],[court.id,[eli]],[court.id,[fay]],[otherCourt.id,[gia]],
+  ])state=dispatch(state,'join',{mode:'open',courtId,playerIds});
+  state.open.forEach((entry,index)=>{entry.arrived=(index+1)*100;});
+  const queue=structuredClone(state.open);
+  state=dispatch(state,'call-next',{courtId:court.id});
+  const match=state.matches.at(-1);
+  assert.deepEqual(match.sides.map(side=>side.playerIds),[[alex,bea],[cal,dee]]);
+
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const invite=await rpc('create_open_score_invite',[session.club_id,match.id]);
+  const courtInvite=await rpc('create_court_invite',[session.club_id,court.id,'open',12]);
+  const readClub=async()=>(
+    await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])
+  ).rows[0];
+  const departure=(version,payload,data)=>rpc('commit_club',[session.club_id,version,
+    dispatch(payload,'open-player-left',{matchId:match.id,...data}),'open-player-left']);
+  const readScore=()=>rpc('read_open_score',[invite.token]);
+  const score=(revision,action,data={})=>rpc('score_open_match',[invite.token,revision,action,data]);
+
+  await as(stranger);
+  const original=await readScore();
+  await as(org);
+  const replaced=await departure(session.version,state,{playerId:alex,replacementId:eli});
+  assert.equal(replaced.payload.courts[0].matchId,match.id);
+  await assert.rejects(departure(session.version,state,{playerId:alex}),/STALE/);
+  assert.equal(replaced.payload.open.some(entry=>entry.playerIds.includes(alex)),false);
+  assert.equal(replaced.payload.open.find(entry=>entry.id===queue[0].id).arrived,queue[0].arrived);
+  assert.deepEqual(replaced.payload.open.find(entry=>entry.id===queue[0].id).playerIds,[bea]);
+
+  await as(stranger);
+  await assert.rejects(score(original.revision,'start-score',{serving:0,right:[0,0]}),/stale/i);
+  const updated=await readScore();
+  const lineup=updated.match.sides.map(side=>side.playerIds);
+  assert(lineup.some(side=>side.includes(bea)&&side.includes(eli)));
+  assert.equal(updated.players.some(player=>player.id===alex),false);
+  assert.equal(updated.players.some(player=>player.id===eli),true);
+  await rpc('accept_invite',[courtInvite.token]);
+  const publicBoard=await rpc('read_board',[courtInvite.token]);
+  assert.deepEqual(publicBoard.payload.matches[0].sides.map(side=>side.playerIds),lineup);
+  assert.equal(publicBoard.payload.open.some(entry=>entry.playerIds.includes(alex)),false);
+  let live=await score(updated.revision,'start-score',{serving:0,right:[0,0]});
+  live=await score(live.revision,'rally',{side:0});
+  assert.deepEqual(live.match.scoring.points,[1,0]);
+
+  await as(org);
+  const beforeRelease=await readClub();
+  const released=await departure(beforeRelease.version,beforeRelease.payload,{playerId:cal});
+  assert.equal(released.payload.matches.at(-1).status,'cancelled');
+  assert.equal(released.payload.matches.at(-1).scoring,null);
+  assert.equal(released.payload.matches.at(-1).result,null);
+  assert(released.payload.players.some(player=>player.id===cal));
+  assert.equal(released.payload.courts[0].matchId,null);
+  assert.equal(released.payload.courts[0].status,'available');
+  assert.deepEqual(released.payload.courts[1],otherCourt);
+  for(const [index,playerIds] of [[0,[bea]],[1,[dee]],[2,[eli]],[3,[fay]],[4,[gia]]]){
+    const entry=released.payload.open.find(item=>item.id===queue[index].id);
+    assert.deepEqual(entry.playerIds,playerIds);
+    assert.equal(entry.arrived,queue[index].arrived);
+    assert.equal(entry.status,'waiting');
+  }
+  await as(stranger);
+  await assert.rejects(readScore(),/Scoring link has expired/);
+  await assert.rejects(score(live.revision,'rally',{side:0}),/Scoring link has expired/);
+  const availableBoard=await rpc('read_board',[courtInvite.token]);
+  assert.equal(availableBoard.payload.courts[0].status,'available');
+  assert.deepEqual(availableBoard.payload.matches,[]);
+  assert.equal(availableBoard.payload.open.some(entry=>entry.playerIds.includes(cal)),false);
 });
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

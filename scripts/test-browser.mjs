@@ -57,7 +57,7 @@ try {
   await page.locator('[data-action="settings"]').click();await page.keyboard.press('Escape');assert.equal(await page.locator('dialog').evaluate(d=>d.open),false);pass('sheets dismiss with Escape');
   const display = await browser.newContext({isMobile:true,hasTouch:true,viewport:{width:320,height:740}});
   await display.addInitScript(({key,state})=>{
-    localStorage.setItem(key,JSON.stringify({version:1,state}));
+    if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({version:1,state}));
   },{key:OFFLINE_KEY,state:demoState()});
   const spectator = await display.newPage();
   spectator.on('pageerror',error=>errors.push(error.message));
@@ -88,6 +88,33 @@ try {
   await spectator.getByRole('button',{name:'Increase Number of courts'}).tap();
   await spectator.getByRole('button',{name:'Save court count'}).tap();
   await expect(spectator.locator('.courts-board .court-card')).toHaveCount(4);
+  await spectator.getByRole('button',{name:'Manage courts'}).tap();
+  const count=spectator.getByRole('spinbutton',{name:'Number of courts'});
+  await count.fill('8');
+  await spectator.getByRole('button',{name:'Increase Number of courts'}).tap();
+  await expect(count).toHaveValue('9');
+  await count.fill('12');
+  await spectator.getByRole('button',{name:'Save court count'}).tap();
+  await expect(spectator.locator('.courts-board .court-card')).toHaveCount(12);
+
+  await spectator.getByRole('link',{name:/^Court 12 queue/}).tap();
+  const court12=spectator.locator('.queue-console');
+  await expect(court12.getByRole('heading',{name:'Court 12 queue'})).toBeVisible();
+  await court12.locator('.court-scope-actions').getByRole('button',{name:'Add player',exact:true}).tap();
+  await spectator.getByLabel('Display name',{exact:true}).fill('Court 12 arrival');
+  await spectator.locator('#add-player-form').getByRole('button',{name:'Check in',exact:true}).tap();
+  await expect(court12.getByText('Court 12 arrival',{exact:true})).toBeVisible();
+  await spectator.getByRole('button',{name:'Session settings'}).tap();
+  await expect(count).toHaveValue('12');
+  await count.fill('13');
+  await spectator.locator('#settings-form').getByRole('button',{name:'Save changes',exact:true}).tap();
+  await expect(spectator.locator('dialog')).not.toBeVisible();
+  await spectator.reload();
+  await expect(court12.getByText('Court 12 arrival',{exact:true})).toBeVisible();
+  await spectator.goto(`${base}#open/courts`);
+  await expect(spectator.locator('.courts-board .court-card')).toHaveCount(13);
+  await expect(spectator.getByRole('link',{name:/^Court 12 queue, 1 of 16/})).toBeVisible();
+  pass('managing courts and session settings allow more than eight courts while preserving play and check-ins');
   const scoring = spectator.locator('.court-card.playing [data-action="score"]');
   assert((await scoring.boundingBox()).height>=44,'Court scoring needs a touch-sized trigger');
   await scoring.tap();

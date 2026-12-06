@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, queueEntries } from '../js/court-queues.js';
-import { clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, openPlayUsesCourt, retireLegacyModes, tournamentUsesCourt } from '../js/engine.js';
+import { availablePairMatchPlayers, clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, openPlayUsesCourt, openReplacementPlayers, retireLegacyModes, tournamentUsesCourt } from '../js/engine.js';
 
 function roster(count) {
   let state = emptyState();
@@ -14,6 +14,41 @@ function roster(count) {
 function checkIn(state, mode, courtId, ids) {
   return dispatch(state, 'join', { mode, courtId, playerIds: ids });
 }
+
+test('court count can grow past eight while preserving existing courts and reservation safeguards', () => {
+  let state = roster(4);
+  const firstCourt = state.courts[0].id;
+  state = dispatch(state, 'open-court-scoring', { courtId: firstCourt, target: 15 });
+  const existing = structuredClone(state.courts);
+  for (const courts of [0, -1, 1.5, 'invalid', Infinity]) {
+    assert.throws(() => dispatch(state, 'settings', { courts }), /whole number/);
+  }
+
+  state = dispatch(state, 'settings', { courts: '12' });
+  assert.deepEqual(state.courts.slice(0, existing.length), existing);
+  assert.equal(state.courts.length, 12);
+  assert.equal(new Set(state.courts.map(court => court.id)).size, 12);
+  const last = state.courts.at(-1);
+  assert.equal(last.name, 'Court 12');
+  assert.equal(last.status, 'available');
+  const reserved = state.courts.slice(0, 10).map(court => court.id);
+  state = dispatch(state, 'new-tournament', { courtIds: reserved });
+  assert.deepEqual(state.tournament.courtIds, reserved);
+  assert(tournamentUsesCourt(state, reserved.at(-1)));
+  assert.throws(() => dispatch(state, 'settings', { courts: 9 }), /reserved court/);
+
+  for (const person of state.players) state = checkIn(state, 'open', last.id, [person.id]);
+  assert.throws(() => dispatch(state, 'settings', { courts: 11 }), /checked-in players/);
+  state = dispatch(state, 'call-next', { courtId: last.id, scopeOnly: true });
+  const match = state.matches.at(-1);
+  assert.equal(match.courtId, last.id);
+  assert.throws(() => dispatch(state, 'settings', { courts: 11 }), /active games/);
+  state = dispatch(state, 'start-score', { matchId: match.id });
+  state = dispatch(state, 'save-result', { matchId: match.id, result: [11, 0], requeue: false });
+  state = dispatch(state, 'settings', { courts: 11 });
+  assert.equal(state.courts.length, 11);
+  assert.equal(state.matches.at(-1).playedCourtId, last.id);
+});
 
 test('sixteen is a distinct player limit per court and mode, including paused and active players', () => {
   let state = roster(19);
@@ -144,6 +179,79 @@ test('a called singles match can swap ends and set first serve', () => {
   assert.equal(game.scoring.serving, 0);
 });
 
+test('an Open Play departure swaps only the selected spot and keeps queue order and unrelated readiness', () => {
+  let state = roster(12);
+  const [first, second] = state.courts.map(court => court.id);
+  const [a,b,c,d,sub,paired,partner,paused,other,unassigned,unqueued] = state.players.map(person => person.id);
+  for (const [courtId, ids] of [
+    [first,[a,b]],[first,[c,d]],[first,[sub]],[first,[paired,partner]],[first,[paused]],[second,[other]],[null,[unassigned]]
+  ]) state = checkIn(state, 'open', courtId, ids);
+  state.open.forEach((entry,index) => entry.arrived=index+1);
+  const original = structuredClone(state.open);
+  state = dispatch(state, 'queue-action', { mode: 'open', id: original[4].id, action: 'pause' });
+  state = dispatch(state, 'call-next', { courtId: first });
+  const match=state.matches[0];
+  for (const [entry, id] of [[original[0],a],[original[0],b],[original[1],c]]) {
+    state = dispatch(state, 'ready', {id: entry.id, playerId: id});
+  }
+
+  assert.deepEqual(openReplacementPlayers(state, match.id, b).map(person => person.id), [sub]);
+  const depart = (current, playerId, replacementId) => dispatch(current, 'open-player-left', {matchId: match.id, playerId, replacementId});
+  for (const excluded of [a, paired, partner, paused, other, unassigned, unqueued]) {
+    assert.throws(() => depart(state,b,excluded), /available replacement/);
+  }
+  assert.throws(() => depart(state,other), /player in this game/);
+
+  state = depart(state,b,sub);
+  assert.deepEqual(state.matches[0].sides.map(side => side.playerIds), [[a,sub],[c,d]]);
+  assert.deepEqual(state.matches[0].sides.map(side => side.entryIds), [[original[0].id,original[2].id],[original[1].id]]);
+  assert.deepEqual(state.matches[0].sides.map(side => side.id), match.sides.map(side => side.id));
+  assert.equal(state.courts[0].matchId, match.id);
+  assert.deepEqual(state.open.map(entry => entry.arrived), original.map(entry => entry.arrived));
+  assert.equal(courtCheckIn(state,'open',undefined,b),undefined);
+  assert.deepEqual(courtCheckIn(state,'open',first,a).readyIds,[]);
+  assert.deepEqual(courtCheckIn(state,'open',first,c).readyIds,[c]);
+  assert.equal(courtCheckIn(state,'open',first,sub).status,'called');
+
+  state = dispatch(state, 'start-score', {matchId: match.id});
+  assert.throws(() => depart(state,a,sub), /before scoring/);
+  assert.throws(() => dispatch(state,'open-player-left',{matchId:match.id,playerId:a,expectedStatus:'called'}), /game changed/i);
+  let finished=state;
+  for (let point=0; point<11; point++) finished=dispatch(finished,'rally',{matchId:match.id,side:0});
+  assert.throws(() => depart(finished,a), /save the completed game result/i);
+
+  state=dispatch(state,'rally',{matchId:match.id,side:0});
+  state=depart(state,c);
+  assert.equal(state.matches[0].status,'cancelled');
+  assert.equal(state.matches[0].scoring,null);
+  assert.equal(state.courts[0].status,'available');
+  assert.equal(courtCheckIn(state,'open',undefined,c),undefined);
+  assert.deepEqual(courtCheckIn(state,'open',first,d).playerIds,[d]);
+  assert.deepEqual(state.open.map(entry => entry.arrived), original.map(entry => entry.arrived));
+  assert.deepEqual(state.open.slice(0,3).map(entry => entry.status), ['waiting','waiting','waiting']);
+});
+
+test('shared calls use their original Unassigned queue and direct games can use roster players', () => {
+  let state = roster(9);
+  const [court] = state.courts;
+  const [a,b,c,d,sub,scoped,rosterPlayer] = state.players.map(person => person.id);
+  for(const id of [a,b,c,d,sub])state=checkIn(state,'open',null,[id]);
+  state=dispatch(state,'call-next',{courtId:court.id});
+  const called=state.matches[0];
+  state=checkIn(state,'open',court.id,[scoped]);
+  assert.deepEqual(openReplacementPlayers(state,called.id,b).map(person=>person.id),[sub]);
+  state=dispatch(state,'open-player-left',{matchId:called.id,playerId:b});
+  assert.equal(state.matches[0].status,'cancelled');
+  assert.deepEqual(eligible(state,'open',null).map(entry=>entry.playerIds[0]),[a,c,d,sub]);
+
+  state=dispatch(state,'book-pair-match',{courtId:court.id,sides:[[a,c],[d,scoped]]});
+  const booked=state.matches.at(-1);
+  assert(openReplacementPlayers(state,booked.id,c).some(person=>person.id===rosterPlayer));
+  state=dispatch(state,'open-player-left',{matchId:booked.id,playerId:c,replacementId:rosterPlayer});
+  assert.deepEqual(state.matches.at(-1).sides[0].playerIds,[a,rosterPlayer]);
+  assert.equal(courtCheckIn(state,'open',undefined,rosterPlayer),undefined);
+});
+
 test('Open Play targets are court-specific and match rules freeze when scoring starts', () => {
   let state = dispatch(roster(4), 'settings', { openSize: 2 });
   const [first, second] = state.courts.map(court => court.id);
@@ -223,6 +331,77 @@ test('finishing without a score puts the returning pairs behind waiters in their
   state = dispatch(state, 'call-next', { courtId: null, scopeOnly: true });
   assert.equal(state.matches.at(-1).courtId, first);
   assert.deepEqual(state.matches.at(-1).sides.map(side => side.playerIds), [ids.slice(4, 6), ids.slice(0, 2)]);
+});
+
+test('a pair match books and scores doubles while preserving queue places and keeping walk-ins off the queue', () => {
+  let state = roster(7);
+  const [first, second] = state.courts.map(court => court.id);
+  const [a, b, c, waitingA, waitingB, other, optional] = state.players.map(player => player.id);
+  state = checkIn(state, 'open', first, [waitingA, waitingB]);
+  state = checkIn(state, 'open', first, [a, b]);
+  state = checkIn(state, 'open', null, [c]);
+  state = checkIn(state, 'open', second, [other]);
+  state = dispatch(state, 'open-court-scoring', {courtId: first, target: 15});
+  const baselineQueue = structuredClone(state.open);
+  const walkIn = {name: 'Walk-in player', skill: 'Intermediate'};
+  const options = {courtId: first, sides: [[b, a], [c, walkIn]]};
+  assert.throws(() => dispatch(state, 'book-pair-match', {...options, sides: [[b, a], [c, {name: '', skill: 'Beginner'}]]}), /display name/);
+  assert.throws(() => dispatch(state, 'book-pair-match', {...options, sides: [[b, a], [c, other]]}), /available/);
+  assert.throws(() => dispatch(state, 'book-pair-match', {...options, sides: [[b, a], [b, walkIn]]}), /different players/);
+  assert.throws(() => dispatch(state, 'book-pair-match', {...options, sides: [[b, optional], [a, c]]}), /same side/);
+  assert.deepEqual(state.open, baselineQueue);
+  assert.equal(state.players.length, 7);
+  assert.deepEqual(availablePairMatchPlayers(state, first).map(player => player.id), [a, b, c, waitingA, waitingB, optional]);
+
+  state = dispatch(state, 'book-pair-match', options);
+  const match = state.matches.at(-1);
+  const walkInId = state.players.at(-1).id;
+  assert.equal(match.directPairing, true);
+  assert.equal(match.mode, 'open');
+  assert.deepEqual(match.sides.map(side => side.playerIds), [[b, a], [c, walkInId]]);
+  assert.deepEqual(match.sides.map(side => side.entryIds), [[baselineQueue[1].id], [baselineQueue[2].id]]);
+  assert.deepEqual(state.open.map(entry => entry.status), ['waiting', 'called', 'called', 'waiting']);
+  assert.deepEqual(availablePairMatchPlayers(state, first).map(player => player.id), [waitingA, waitingB, optional]);
+  assert.equal(courtPlayerIds(state, 'open', first).size, 6);
+  const cancelled = dispatch(state, 'cancel-match', {matchId: match.id, absentId: b});
+  assert.deepEqual(cancelled.open, baselineQueue);
+
+  state = dispatch(state, 'start-score', {matchId: match.id});
+  assert.deepEqual(state.matches.at(-1).rules, {target: 15, margin: 2});
+  assert.equal(state.matches.at(-1).scoring.doubles, true);
+  assert.deepEqual(state.open.map(entry => entry.status), ['waiting', 'playing', 'playing', 'waiting']);
+  for (let i = 0; i < 15; i++) state = dispatch(state, 'rally', {matchId: match.id, side: 0});
+  state = dispatch(state, 'save-result', {matchId: match.id, requeue: false});
+  assert.deepEqual(state.open, baselineQueue);
+  assert.deepEqual(state.matches.at(-1).result, [15, 0]);
+  assert.equal(state.courts[0].status, 'available');
+  assert.equal(courtCheckIn(state, 'open', undefined, walkInId), undefined);
+});
+
+test('pair matches reject reserved, occupied and full courts independently of the Open Play singles setting', () => {
+  let state = dispatch(roster(20), 'settings', {openSize: 2});
+  const [first, second, third] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  const matchup = {courtId: first, sides: [ids.slice(0, 2), ids.slice(2, 4)]};
+  assert.throws(() => dispatch(state, 'book-pair-match', {...matchup, courtId: null}), /free Open Play court/);
+  state = dispatch(state, 'new-tournament', {courtIds: [third]});
+  assert.throws(() => dispatch(state, 'book-pair-match', {...matchup, courtId: third}), /reserved/);
+  for (const id of ids.slice(4, 20)) state = checkIn(state, 'open', first, [id]);
+  assert.throws(() => dispatch(state, 'book-pair-match', matchup), /full/);
+  state = dispatch(state, 'queue-action', {mode: 'open', action: 'pause', id: state.open[0].id});
+  assert.throws(() => dispatch(state, 'book-pair-match', {...matchup, sides: [ids.slice(4, 6), ids.slice(6, 8)]}), /available/);
+  const available = {...matchup, sides: [ids.slice(5, 7), ids.slice(7, 9)]};
+  state = dispatch(state, 'book-pair-match', available);
+  assert.equal(state.matches.at(-1).sides[0].playerIds.length, 2);
+  assert.equal(state.settings.openSize, 2);
+  assert.throws(() => dispatch(state, 'book-pair-match', available), /unavailable/);
+  assert.throws(() => dispatch(state, 'book-pair-match', {...available, courtId: second}), /available/);
+
+  const names = ['Pia', 'Ana', 'Dani', 'Kim'];
+  const walkIns = names.map(name => ({name, skill: 'Beginner'}));
+  state = dispatch(state, 'book-pair-match', {courtId: second, sides:[walkIns.slice(0, 2), walkIns.slice(2)]});
+  assert.deepEqual(state.players.slice(-4).map(player => player.name), names);
+  assert.deepEqual(queueEntries(state, 'open', second), []);
 });
 
 test('bulk clear removes only selected waiting or paused entries in the current Open Play queue', () => {

@@ -41,6 +41,8 @@ The working session persists in this browser. Tabs on the same origin share it; 
 
 Open **Courts** in Open Play or Tournament. Each court card shows its check-in count, a link to its queue or check-in list, and a QR button. From that court’s queue or check-in list, add players manually, choose another court, or generate the QR after enabling phone check-in. Players who scan it join the court and mode tied to that code.
 
+In **Manage courts**, enter the total number of courts at the venue. You can add courts beyond Court 8. Each additional court has its own queue, QR code, and scoring settings. Shared sessions need migration 011 to save more than eight courts.
+
 Choose **Download print sign** after generating a QR. The portrait PNG includes the court or session name, scan instructions, and the expiry time. Print it using your print dialog’s fit-to-page setting and replace it when the code expires.
 
 ### Open Play scoring
@@ -55,9 +57,19 @@ Older check-ins and the general session QR use **Unassigned**. Use **Change cour
 
 After an Open Play group is called, choose **Edit teams** on the court card to adjust partners, swap sides, or set the first serving side. The edit applies to that game before scoring starts. Original queue pairs stay together when they rejoin the queue.
 
+If a called player leaves, open the court’s options and select **Player left**. Before the game starts, choose a replacement to keep the matchup on court. You can also remove the departing player and release the court for the next group. This discards any unfinished live score. Everyone else keeps their original queue place, including the departing player’s partner.
+
 On the Open Play **Queue** tab, **Clear queue** removes the selected court’s waiting and paused entries after confirmation. Called and playing groups keep their places. Use the entry menu to remove a solo, a pair, or one player from a pair. Their player profiles and previous results are kept.
 
 Legacy starter records are imported once from `jn-courtyard-demo-v1`: added players are retained, sample participants and their games are removed, and the original value remains as backup. Existing platform data is not deleted. Owner-pass, membership approval and vice-owner flows are retired from the website. Earlier SQL and compatibility code remain to preserve existing records.
+
+### Pair vs. pair
+
+On a free Open Play court, choose **Pair vs. pair**, select four players or add walk-ins, then choose **Book court**. Keep checked-in partners together when choosing the pairs. Use **Score game** or **Share scoring link** for a staff scorer. The game uses the court’s point target and win-by-two rule. Existing check-ins keep their queue places and walk-ins join the game directly. In shared sessions, apply migration 010 to preserve queue positions when staff save these results.
+
+### Tournament winners
+
+Open **Tournament → Winners** after saving all required results. Elimination events show the champion, runner-up, and the winner of the third-place match when played. Round-robin events use the top three places from the final standings. **Court Display** automatically puts the podium above the live court board.
 
 ### Reserving tournament courts
 
@@ -85,11 +97,11 @@ The player list, page position and horizontal bracket scroll stay in place after
 
 ## Tournament scoring
 
-Choose separate **Early rounds / pool games**, **Semifinals**, and **Finals** targets when creating an event. New events default to **11 / 15 / 21**; each target accepts any whole number from 1 to 99. Set the win margin separately. Existing events retain their original target until changed in **Scoring settings**.
+Choose separate **Early rounds / pool games**, **Semifinals**, and **Finals** targets when creating an event. Enable **Play a third-place match** to set a separate **Third place** target. The defaults are 11, 15, 21, and 15 points, respectively. Each target accepts a whole number from 1 to 99. Set the win margin separately. Older events without a third-place target use the finals target until edited in **Scoring settings**.
 
 Each ready match offers **Live scoring** and **Report final score**. Live scoring lets you choose a free court and first service, then opens large team score buttons. Tap the side that won each rally; traditional side-out rules determine whether to award a point or change service. Undo reverses the last rally. Keyboard focus stays on the same team after each press.
 
-Scoring settings affect games that have not started. Started and completed games retain their target and win margin, including when correcting results later. Each match displays its own target. In double elimination, winners/lower bracket finals use the semifinal target; the grand final and reset final use the final target. Pools and round robin use the early-round target; pool playoffs use their elimination stage.
+Scoring settings affect games that have not started. Started and completed games retain their target and win margin, including when correcting results later. Each match displays its own target. In double elimination, the upper and lower bracket finals use the semifinal target. The grand final and reset final use the finals target. Pools and round robin use the early-round target, and pool playoffs use their elimination stage. An event is marked **Completed** once every required match has a saved result, including third place when scheduled.
 
 ## Optional phone QR check-in
 
@@ -122,6 +134,8 @@ No SQL is needed for one-device play. For shared check-in and history:
    - `supabase/migrations/007_retire_extra_modes.sql`
    - `supabase/migrations/008_open_court_scoring.sql`
    - `supabase/migrations/009_tournament_courts.sql`
+   - `supabase/migrations/010_direct_pair_matches.sql`
+   - `supabase/migrations/011_remove_court_limit.sql`
 2. If the project already has migrations, apply the outstanding files in order. **007** retires Social Mixer and Challenge Court from shared sessions. It disables their QR codes, clears their queues, and frees courts from unfinished games while keeping completed match records. The seed files are optional.
 3. Enable **Anonymous Sign-Ins** in Authentication for temporary organizers and QR guests. Enable Email/Password for optional history accounts.
 4. Configure Auth site and allowed redirect URLs for your Vercel URL and `http://localhost:5173`. Email confirmation follows project settings.

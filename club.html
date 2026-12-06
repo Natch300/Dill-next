@@ -15,12 +15,25 @@
   <link rel="stylesheet" href="assets/courts.css">
   <link rel="stylesheet" href="assets/pairing.css">
   <link rel="stylesheet" href="assets/mobile.css">
+  <link rel="stylesheet" href="assets/tournament-podium.css">
+  <link rel="stylesheet" href="assets/workspace-launch.css">
 </head>
 <body class="court-workspace">
   <a class="skip" href="#main">Skip to courts and matches</a>
   <aside id="workspace-sidebar" hidden></aside>
   <header id="header"></header>
-  <main id="main" tabindex="-1"><div class="loading"><span class="brand-mark dill-mark"><img src="assets/dill-mark.svg" alt="" width="42" height="42"></span><h1>Opening Dill Next…</h1></div></main>
+  <div class="workspace-launch" id="workspace-launch">
+    <span class="workspace-launch-status" role="status">Loading Dill Next</span>
+    <div class="workspace-launch-stage" aria-hidden="true">
+      <div class="workspace-launch-court"><span></span></div>
+      <div class="workspace-launch-ball"></div>
+      <div class="workspace-launch-brand">
+        <img src="assets/dill-mark.svg" alt="" width="68" height="68">
+        <span>Dill Next</span>
+      </div>
+    </div>
+  </div>
+  <main id="main" tabindex="-1"><noscript><p class="workspace-launch-no-script">Enable JavaScript to open the court workspace.</p></noscript></main>
   <nav id="mobile-nav" aria-label="Play modes"></nav>
   <dialog id="sheet" aria-labelledby="sheet-title"><div id="sheet-content"></div></dialog>
   <div id="toast" role="status" aria-live="polite"></div>

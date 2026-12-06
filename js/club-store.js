@@ -1,7 +1,7 @@
 import {config} from '../config.js';
 import {isLiveMode} from './runtime-mode.js';
 import {OFFLINE_KEY,LEGACY_KEY,emptyOfflineState,migrateOfflineState} from './offline-state.js';
-import {emptyState,dispatch,modes,retireLegacyModes,openPlayUsesCourt,tournamentUsesCourt} from './engine.js';
+import {emptyState,dispatch,modes,retireLegacyModes,normalizeTournamentStatus,openPlayUsesCourt,tournamentUsesCourt} from './engine.js';
 import {courtCheckIn} from './court-queues.js';
 import {PLATFORM_KEY,SESSION_KEY,clubStorageKey,memberRole} from './platform-domain.js';
 const INVITES='jn-day-invites';
@@ -72,8 +72,9 @@ export class ClubStore extends EventTarget{
       if(this.role==='visitor'){this.state=emptyState();this.status='Approved membership required';this.notify();return;}
       const saved=JSON.parse(localStorage.getItem(this.storageKey)||'null');
       if(!saved)throw new Error('Club not found in this browser.');
-      if(this.courtScope)verifyCourtScope(saved.state,this.courtScope,this.inviteSessionId);
-      this.state=retireLegacyModes(saved.state);
+      const state=normalizeTournamentStatus(retireLegacyModes(saved.state));
+      if(this.courtScope)verifyCourtScope(state,this.courtScope,this.inviteSessionId);
+      this.state=state;
       const shared=!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+this.state.session.id);
       if(shared){location.replace(shared);return;}
       if(this.state.session.title==='Offline Open Play')this.state.session.title='Open Play';
@@ -84,6 +85,7 @@ export class ClubStore extends EventTarget{
     if(result.version>=this.version){
       if(this.token&&'court_id' in result)this.courtScope=inviteScope(result);
       this.state=retireLegacyModes(result.payload);
+      if(this.role==='organizer')normalizeTournamentStatus(this.state);
       this.version=result.version;
     }
     this.status='Live · connected';this.notify();
@@ -212,7 +214,7 @@ export class ClubStore extends EventTarget{
     await this.localWrite(saved=>{
       // Recheck the token and session inside the same lock as the write.
       this.localAccess();
-      let state=retireLegacyModes(saved.state);
+      let state=normalizeTournamentStatus(retireLegacyModes(saved.state));
       const scope=this.courtScope;
       const mode=scope?.mode??'open';
       if(scope)verifyCourtScope(state,scope,this.inviteSessionId);
@@ -273,7 +275,7 @@ export class ClubStore extends EventTarget{
       if(!court||court.status==='closed')throw new Error('Open this court before creating a check-in code.');
       const eventId=scope.mode==='tournament'?book.tournament?.id:null;
       if(scope.mode==='tournament'&&!eventId)throw new Error('Create a tournament before creating its check-in code.');
-      verifyCourtScope(book,{...scope,eventId});
+      verifyCourtScope(normalizeTournamentStatus(book),{...scope,eventId});
       Object.assign(invite,{court_id:scope.courtId,play_mode:scope.mode,event_id:eventId,session_id:book.session.id});
     }
     const save=()=>{
@@ -299,7 +301,7 @@ export class ClubStore extends EventTarget{
       const shareKey='dill-next-shared-'+saved.state.session.id;
       let url=localStorage.getItem(shareKey);
       if(!url){
-        const {data,error}=await client.rpc('start_open_play',{p_payload:retireLegacyModes(saved.state)});
+        const {data,error}=await client.rpc('start_open_play',{p_payload:normalizeTournamentStatus(retireLegacyModes(saved.state))});
         if(error)throw new Error('Could not enable phone check-in: '+error.message);
         url=`club.html?session=${data.club_id}&live=1#open/queue`;
         localStorage.setItem(shareKey,url);

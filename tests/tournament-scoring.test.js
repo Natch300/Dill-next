@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyState,dispatch} from '../js/engine.js';
+import {emptyState,dispatch,normalizeTournamentStatus} from '../js/engine.js';
 import {tournamentRules,tournamentStage} from '../js/tournament.js';
 
 function event(format='single',count=8){
@@ -23,7 +23,28 @@ test('each stage uses its target, including byes, lower finals and playoff seedi
     }
     assert.deepEqual([...seen].sort(),format==='round'?['early']:['early','final','semifinal']);
     if(format==='double')assert.equal(s.matches.find(m=>m.resetOf).result[0],21);
+    assert.equal(s.tournament.status,'completed',format);
   }
+});
+test('full legacy states recognize completed events without closing unfinished pool draws',()=>{
+  let finished=event('double',2);
+  for(const match of finished.matches.slice(0,-1)){
+    const {target}=tournamentRules(finished.tournament,match,finished.matches);
+    finished=dispatch(finished,'save-result',{matchId:match.id,result:[target,0]});
+  }
+  assert.equal(finished.matches.at(-1).status,'void');
+  finished.tournament.status='active';
+  assert.equal(normalizeTournamentStatus(finished).tournament.status,'completed');
+  assert.equal(dispatch(finished,'edit-result',{matchId:finished.matches.at(-2).id,result:null}).tournament.status,'active');
+
+  let oldPool=event('pool',6);
+  const pools=oldPool.matches;
+  for(const game of pools)oldPool=dispatch(oldPool,'save-result',{matchId:game.id,result:[11,0]});
+  oldPool.matches=oldPool.matches.filter(game=>game.section==='Pool play');
+  assert.equal(normalizeTournamentStatus(oldPool).tournament.status,'active');
+  oldPool=dispatch(oldPool,'advance-playoffs',{eventId:oldPool.tournament.id});
+  assert(oldPool.matches.some(game=>game.section==='Playoffs'));
+  assert.equal(oldPool.tournament.status,'active');
 });
 test('live scoring assigns the selected court atomically and keeps started rules after settings change',()=>{
   let s=event(),first=s.matches.find(m=>m.status==='ready');

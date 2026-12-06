@@ -83,6 +83,14 @@
   flex: 0 1 auto;
   min-height: 44px;
 }
+.score-secondary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.score-secondary-actions small { line-height: 1.4; }
 
 .staff-score-page {
   width: min(100%, 560px);
@@ -696,6 +704,9 @@ dialog::backdrop { background: #0c1423bb; backdrop-filter: blur(6px); }
 .called-lineup .picker-glyph { display: none; }
 .called-lineup .picker-trigger .picker-value { white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
 .called-lineup .picker-caret { background: transparent; }
+
+.called-lineup [data-pair-walk-in]:not([hidden]) { margin: 4px 0 10px; }
+.called-lineup [data-pair-walk-in] input { padding-inline: 7px; }
 
 @media (max-width: 650px) {
   .queue-console .queue-controls:has(.queue-clear) {

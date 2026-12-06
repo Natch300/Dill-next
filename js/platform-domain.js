@@ -1,4 +1,4 @@
-import { emptyState } from './engine.js';
+import { dispatch, emptyState } from './engine.js';
 export const PLATFORM_KEY='jn-platform-v1';
 export const SESSION_KEY='jn-prototype-user';
 export const clubStorageKey=id=>`jn-club-${id}`;
@@ -27,10 +27,9 @@ export function platformAction(previous,actor,action,input={}){
       const pass=db.passes.find(x=>x.id===p.pass_id&&x.user_id===actor&&!x.club_id);if(!pass)fail('Get an unused Club Owner Pass first.');
       const name=clean(p.name,60),tagline=clean(p.tagline,100),count=Number(p.courts);
       if(!name)fail('Give your club a name.');if(!validLogo(p.logo))fail('Use a PNG, JPEG or WebP logo smaller than 160 KB.');
-      if(!Number.isInteger(count)||count<1||count>8)fail('Choose 1–8 courts.');
+      result.state=dispatch(emptyState(),'settings',{courts:count});
       const c={id:id(),name,tagline,logo:p.logo||'',owner_id:actor,created_at:now};db.clubs.push(c);db.members.push({club_id:c.id,user_id:actor,role:'owner'});pass.club_id=c.id;
-      result.club=c;result.state=emptyState();result.state.settings.name=name;result.state.settings.logo=c.logo;result.state.settings.tagline=tagline;result.state.session.title=`${name} · Open Play`;
-      result.state.courts=Array.from({length:count},(_,i)=>({id:id(),name:`Court ${i+1}`,status:'available',matchId:null}));break;
+      result.club=c;result.state.settings.name=name;result.state.settings.logo=c.logo;result.state.settings.tagline=tagline;result.state.session.title=`${name} · Open Play`;break;
     }
     case 'membership-invite':{
       if(!isManager(db,p.club_id,actor))fail('Club management access is required.');

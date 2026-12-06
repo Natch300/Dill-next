@@ -1,9 +1,9 @@
 import {stageHistory} from './event-history.js';
 import { ClubStore } from './club-store.js';
 import { PairingBoard } from './pairing-board.js';
-import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt } from './engine.js';
+import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt, availablePairMatchPlayers, openReplacementPlayers } from './engine.js';
 import { COURT_CAPACITY, courtPlayerIds, courtCheckIn } from './court-queues.js';
-import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage } from './tournament.js';
+import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage, tournamentTarget, tournamentPodium } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
 import { escapeHTML as esc, icon, brandMark, button as btn, picker, field, stepper, initials, formatDate, contrastText, setupComponents } from './components.js';
 
@@ -14,6 +14,7 @@ let lastFocus = null;
 let poolFilter='all', roundFilter='all', matchStatusFilter='all', playoffViewedEvent=null, queueSearch='';
 let matchFiltersOpen=false, matchFiltersEvent=null;
 let routeCourtId = null;
+let podiumRevealKey = '';
 const s = () => store.state;
 const organizer = () => store.role === 'organizer';
 const staffInvites = new Map();
@@ -52,7 +53,7 @@ function readRoute() {
   if(changed&&phoneLayout.matches)window.scrollTo({top:0,behavior:'instant'});
 }
 function tabsFor(m) {
-  return m === 'tournament' ? [['matches','Matches'],['bracket','Bracket'],['standings','Standings'],['entries','Entrants'],['pairing','Pairing board'],['courts','Courts']]
+  return m === 'tournament' ? [['matches','Matches'],['bracket','Bracket'],['winners','Winners'],['standings','Standings'],['entries','Entrants'],['pairing','Pairing board'],['courts','Courts']]
     : [['courts','Courts'],['queue','Queue'],['pairing','Pairing board'],['history','Results']];
 }
 function courtQueueTab(kind){
@@ -176,7 +177,7 @@ function workspaceFooter() {
   </footer>`;
 }
 function sectionNavigation() {
-  const glyphs = { courts:'court',queue:'people',pairing:'layout',history:'file',matches:'play',bracket:'bracket',standings:'trophy',entries:'people' };
+  const glyphs = { courts:'court',queue:'people',pairing:'layout',history:'file',matches:'play',bracket:'bracket',winners:'trophy',standings:'layers',entries:'people' };
   return `<div class="section-bar"><nav class="section-tabs" aria-label="${esc(modes[mode])} sections">
     ${tabsFor(mode).map(([id,label])=>`<a href="#${mode}/${id}${routeCourtId&&mode==='open'&&['queue','pairing'].includes(id)?'/'+routeCourtId:''}" ${tab===id||tab==='check-in'&&id==='courts'?'aria-current="page"':''} ${id==='pairing'?'aria-label="Pairing board"':''}>
       ${icon(glyphs[id])}${id==='pairing'?'<span class="section-label"><span class="section-label-full">Pairing board</span><span class="section-label-short" aria-hidden="true">Pairing</span></span>':label}${id==='queue'?`<span class="section-count">${eligible(s(),'open',routeCourtId).length}</span>`:''}
@@ -364,6 +365,10 @@ function courtWorkspace() {
 function canEditCalledLineup(match) {
   return match?.mode==='open'&&match.courtId&&match.status==='called'&&!match.scoring;
 }
+function canHandleOpenDeparture(match) {
+  return match?.mode==='open'&&match.courtId&&['called','playing'].includes(match.status)
+    && match.scoring?.winner==null;
+}
 function courtMatchContent(match) {
   const scores = match.scoring?.points || match.result || [0,0];
   const ready = match.mode==='open' ? s().open
@@ -372,7 +377,7 @@ function courtMatchContent(match) {
   const readiness = match.mode==='open' ? `${ready}/${match.sides.flatMap(side=>side.playerIds).length} ready` : 'Ready to play';
   return `
     <div class="court-match">
-      <div class="match-meta"><span>${esc(modes[match.mode])}${match.label?' &middot; '+esc(match.label):''}</span><span>${match.started?icon('clock')+' '+elapsed(match.started):readiness}</span></div>
+      <div class="match-meta"><span>${match.directPairing?'Pair vs. pair':esc(modes[match.mode])}${match.label?' &middot; '+esc(match.label):''}</span><span>${match.started?icon('clock')+' '+elapsed(match.started):readiness}</span></div>
       <div class="court-teams">${match.sides.map((side,i)=>`
         <div class="team-row ${match.scoring?.serving===i?'serving-team':''}" role="group" aria-label="Side ${i+1}">
           <div class="team-names">${side.playerIds.map((id,j)=>{
@@ -386,9 +391,11 @@ function courtMatchContent(match) {
     </div>`;
 }
 function courtActions(court, match) {
-  const call = !match&&court.status==='available'&&mode==='open'?nextCourtGroup(s(),court.id):null;
-  if (!match) return `<div class="court-actions">
+  const canBook = !match&&court.status==='available'&&mode==='open';
+  const call = canBook?nextCourtGroup(s(),court.id):null;
+  if (!match) return `<div class="court-actions${canBook?' has-pair-match':''}">
     ${call ? btn(icon('play')+' Call next group','call-next',`data-court="${court.id}" ${call.group?.length?'':'disabled'}`,'secondary full'):''}
+    ${canBook?btn(icon('people')+' Pair vs. pair','pair-match',`data-id="${court.id}"`,'quiet'):''}
     ${btn(court.status==='closed'?'Reopen court':icon('pause'), 'court-toggle', `data-id="${court.id}" data-status="${court.status==='closed'?'available':'closed'}" aria-label="${court.status==='closed'?'Reopen':'Close'} ${esc(court.name)}"`,court.status==='closed'?'secondary full':'icon-btn quiet')}
   </div>`;
   const matchId = `data-id="${match.id}"`;
@@ -398,11 +405,12 @@ function courtActions(court, match) {
     <details>
       <summary aria-label="Options for ${esc(court.name)}">${icon('more')}</summary>
       <div class="court-action-menu">
+        ${canHandleOpenDeparture(match)?btn('Player left','player-left',matchId,'quiet full'):''}
         ${match.mode==='open'?btn('Share scoring link','share-staff-score',matchId,'quiet full'):''}
         ${btn('Report final score','report',matchId,'quiet full')}
         ${match.mode==='open'?btn('Finish without score','finish-without',matchId,'quiet full'):''}
         ${btn('Release / cancel call','release',matchId,'quiet full')}
-        ${match.mode==='open'?btn('Mark a no-show','no-show',matchId,'quiet full'):''}
+        ${canEditCalledLineup(match)&&!match.directPairing?btn('Mark a no-show','no-show',matchId,'quiet full'):''}
       </div>
     </details>
   </div>`;
@@ -599,7 +607,47 @@ function historyView() {
   const games=s().matches.filter(m=>m.mode==='open'&&m.status==='final').reverse();
   return `<section class="panel session-results"><div class="section-title"><h2>Session results</h2><span class="muted">${games.length} completed games</span></div><div class="history-actions">${btn('Save event to my history','save-history','','secondary')}<a class="btn quiet" href="./#history">View saved events</a><p class="muted">Current results stay on this device. Sign in only to save an event across devices.</p></div>${games.length?`<div class="results-list">${games.map(m=>`<article class="result-row"><div><strong>${esc(m.sides[0].name)}</strong><span class="muted"> vs </span><strong>${esc(m.sides[1].name)}</strong><small>${formatDate(m.finished)}</small></div><span class="result-score">${m.result?m.result.join(' – '):'Unscored'}</span>${badge('final')}</article>`).join('')}</div>`:empty('The first result is waiting.','Completed games will be saved here.')}</section>`;
 }
+const podiumLabels = {1:'Champion',2:'Runner-up',3:'Third place'};
+function podiumNames(row){
+  const players=row.playerIds.map(id=>player(s(),id)?.name).filter(Boolean);
+  if(players.length!==row.playerIds.length||row.name===players.join(' & '))return '';
+  if(players.length===1&&row.name===players[0])return '';
+  return `<p>${esc(players.join(' & '))}</p>`;
+}
+function tournamentPodiumView(tournament,podium,display=false){
+  if(!podium.length)return '';
+  const key=JSON.stringify([display,tournament.id,podium]);
+  const reveal=key!==podiumRevealKey;
+  podiumRevealKey=key;
+  const [winner,...placements]=podium;
+  return `<section class="tournament-podium${reveal?' podium-reveal':''}" aria-label="Tournament podium">
+    <div class="podium-champion">
+      <div class="podium-current">
+        <p class="podium-context">${esc(tournament.name)}${tournament.division?` <span>·</span> ${esc(tournament.division)}`:''}</p>
+        <span class="podium-placement"><b>1</b> ${podiumLabels[winner.place]}</span>
+        <h${display?2:3}>${esc(winner.name)}</h${display?2:3}>
+        ${podiumNames(winner)}
+      </div>
+      <span class="podium-trophy" aria-hidden="true">${icon('trophy')}</span>
+    </div>
+    ${placements.length?`<ol class="podium-placements" start="2">
+      ${placements.map(row=>`<li class="podium-place podium-place-${row.place}">
+        <span class="podium-placement"><b>${row.place}</b> ${podiumLabels[row.place]}</span>
+        <strong>${esc(row.name)}</strong>
+        ${podiumNames(row)}
+      </li>`).join('')}
+    </ol>`:''}
+  </section>`;
+}
+function tournamentWinnersView(tournament){
+  const podium=tournamentPodium(tournament,s().matches);
+  if(podium.length)return `<div class="tournament-winners"><h2>Winners</h2>${tournamentPodiumView(tournament,podium)}</div>`;
+  const detail=tournament?.status==='registration'?'Generate the matches to begin the tournament.':tournament?'The podium appears when all required results are saved.':'Create a tournament to get started.';
+  const action=tournament?'<a class="btn secondary" href="#tournament/matches">View matches</a>':btn('Create tournament','new-event','','primary');
+  return `<section class="panel tournament-winners"><h2>Winners</h2>${empty('Results pending',detail,action)}</section>`;
+}
 function tournamentView() {
+  if(tab==='winners')return tournamentWinnersView(s().tournament);
   const t=s().tournament;if(!t)return empty('Make it a tournament.','Set the format, invite your players, and let the games begin.',btn('Create tournament','new-event','','primary'));
   if(matchFiltersEvent!==t.id){
     matchFiltersEvent=t.id;
@@ -609,11 +657,13 @@ function tournamentView() {
   const matches=s().matches.filter(m=>m.eventId===t.id), remaining=matches.filter(m=>m.section==='Pool play'&&m.status!=='final').length;
   const playoffs=matches.filter(m=>m.section==='Playoffs');
   if(playoffs.length&&playoffViewedEvent!==t.id){playoffViewedEvent=t.id;bracketSection='Playoffs';round=1;poolFilter='all';roundFilter='all';}
-  const playoffNotice=hasPlayoffs(t)&&t.status!=='registration'?`<div class="playoff-notice" role="status">${remaining?`<p>${remaining} pool game${remaining===1?'':'s'} remaining. The top ${t.qualify} from each pool advance automatically.</p>`:playoffs.length?`<div><strong>Pool play complete. Your playoff bracket is ready.</strong><p>${t.qualifiers.length} qualifiers advance. Open the bracket to follow the knockout rounds.</p></div>${btn('View playoff bracket','view-playoffs','','primary')}`:`<div><strong>Pool play complete. Continue to the knockout rounds.</strong><p>Create the playoff bracket using these saved pool results.</p></div>${btn('Create playoff bracket','advance-playoffs','','primary')}`}</div>`:'';
+  const playoffNotice=hasPlayoffs(t)&&t.status==='active'?`<div class="playoff-notice" role="status">${remaining?`<p>${remaining} pool game${remaining===1?'':'s'} remaining. The top ${t.qualify} from each pool advance automatically.</p>`:playoffs.length?`<div><strong>Pool play complete. Your playoff bracket is ready.</strong><p>${t.qualifiers.length} qualifiers advance. Open the bracket to follow the knockout rounds.</p></div>${btn('View playoff bracket','view-playoffs','','primary')}`:`<div><strong>Pool play complete. Continue to the knockout rounds.</strong><p>Create the playoff bracket using these saved pool results.</p></div>${btn('Create playoff bracket','advance-playoffs','','primary')}`}</div>`:'';
   const courtNames=s().courts.filter(court=>t.courtIds?.includes(court.id)).map(court=>court.name).join(', ');
-  const courtSummary=t.status==='completed'?'Court reservations released':courtNames?`Reserved courts · ${courtNames}`:'All courts shared with Open Play';
-  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${t.roundTargets?.early??t.target} early / ${t.roundTargets?.semifinal??t.target} semifinal / ${t.roundTargets?.final??t.target} final, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
-  const meta=eventSummary+playoffNotice;
+  const courtSummary=courtNames?(t.status==='completed'?'Court reservations released':`Reserved courts · ${courtNames}`):'All courts shared with Open Play';
+  const targets=`${tournamentTarget(t,'early')} early / ${tournamentTarget(t,'semifinal')} semifinal / ${tournamentTarget(t,'final')} final${t.playForThird?` / ${tournamentTarget(t,'thirdPlace')} third place`:''}`;
+  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${targets}, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
+  const winnersLink=t.status==='completed'?'<a class="btn secondary tournament-winners-link" href="#tournament/winners">View winners</a>':'';
+  const meta=eventSummary+playoffNotice+winnersLink;
   if(tab==='entries')return `<section class="panel">${meta}<div class="section-title"><h3>Entrants <span class="count">${t.entrants.length}/24</span></h3>${t.status==='registration'?btn(icon('plus')+' Register entrant','register','','secondary'):''}</div>${t.entrants.map((e,i)=>`<div class="queue-row"><span class="queue-position">${i+1}</span><div class="queue-person"><strong>${esc(e.name)}</strong><small>${e.playerIds.map(id=>esc(player(s(),id)?.name)).join(' & ')}</small></div>${e.pool?badge('Pool '+e.pool):''}${btn('Substitute player','substitute',`data-mode="tournament" data-id="${e.id}"`,'secondary')}${t.status==='registration'?btn(icon('close'),'remove-entrant',`data-id="${e.id}" aria-label="Remove ${esc(e.name)}"`,'icon-btn quiet'):''}</div>`).join('')||empty('Who’s in?','Register singles or doubles entrants. Each player can appear once.',btn('Register entrant','register','','primary'))}</section>`;
   if(tab==='standings')return `<section class="panel">${meta}${['round','pool','playoffs'].includes(t.format)?`${[...new Set(t.entrants.map(e=>e.pool).filter(Boolean))].map(pool=>`<h3>${t.format==='round'?'Overall standings':'Pool '+pool}</h3>${standingsTable(standings(t,matches,pool))}`).join('')}<p class="rules-note">Ranked by wins, point difference, then points scored. Registration order breaks remaining ties. Playoff results do not count toward pool standings.</p>${t.qualifiers?.length?`<h3>Playoff qualifiers</h3>${t.qualifiers.map(q=>`<div class="queue-row"><strong>Seed ${q.seed}</strong><span>${esc(t.entrants.find(e=>e.id===q.id)?.name)}</span><small>Pool ${q.pool} · finish ${q.finish}</small></div>`).join('')}<p class="rules-note">Qualifiers seeded by pool finish, win rate, point difference per game, points per game, then registration order.</p>`:''}`:empty('Follow the bracket.','Elimination tournaments determine the winner through their final match.',`<a class="btn primary" href="#tournament/bracket">Open bracket</a>`)}</section>`;
   if(t.status==='registration')return `<section class="panel">${meta}${empty('Build your starting lineup.','Add at least two entrants, then generate matches.',`<a class="btn primary" href="#tournament/entries">Manage entrants</a>`)}</section>`;
@@ -623,6 +673,7 @@ function tournamentView() {
     const roundIndex=rounds.indexOf(round);
     return `<section class="panel bracket-panel">
       ${eventSummary}
+      ${winnersLink}
       ${remaining===0&&!playoffs.length?playoffNotice:''}
       <div class="bracket-toolbar">
         <div class="segmented" role="group" aria-label="Bracket sections">${sections.map(section=>btn(section,'bracket-section',`data-value="${section}" aria-pressed="${bracketSection===section}"`,bracketSection===section?'selected':'')).join('')}</div>
@@ -751,6 +802,7 @@ function displayView() {
   const state = s();
   const tournament = state.tournament;
   const matches = tournament ? state.matches.filter(match => match.eventId === tournament.id) : [];
+  const podium = tournamentPodium(tournament,matches);
   const queue = eligible(state);
   const occupied = state.courts.filter(court => court.matchId).length;
   const available = state.courts.filter(court => court.status === 'available').length;
@@ -767,6 +819,7 @@ function displayView() {
       </div>
       <div class="display-clock">${time}<small>Philippine time</small></div>
     </header>
+    ${tournamentPodiumView(tournament,podium,true)}
     <section class="display-board" aria-labelledby="display-courts-title">
       <div class="display-board-header">
         <h2 id="display-courts-title">Courts</h2>
@@ -782,7 +835,7 @@ function displayView() {
         <h2>Up next</h2>
         ${queue.slice(0,8).map((entry,i)=>`<div class="queue-row"><span class="queue-position">${i+1}</span><strong>${esc(entry.name)}</strong></div>`).join('')||'<p>No players waiting.</p>'}
       </section>
-      ${tournament?`<section class="panel"><h2>${esc(tournament.name)}</h2>${['round','pool','playoffs'].includes(tournament.format)?standingsTable(standings(tournament,matches)):matches.filter(match=>!['void','bye'].includes(match.status)).slice(-3).map(matchCard).join('')}</section>`:''}
+      ${tournament&&!podium.length?`<section class="panel"><h2>${esc(tournament.name)}</h2>${['round','pool','playoffs'].includes(tournament.format)?standingsTable(standings(tournament,matches)):matches.filter(match=>!['void','bye'].includes(match.status)).slice(-3).map(matchCard).join('')}</section>`:''}
     </div>
     ${store.role!=='display'?'<a class="btn secondary" href="#open/courts">Return to clubhouse</a>':''}`;
 }
@@ -918,18 +971,19 @@ function checkInSheet() {
 function manageCourtsSheet() {
   formSheet('Manage courts', 'manage-courts-form', `
     <p>Set the number of courts at your venue. This court list is shared across all play modes.</p>
-    ${stepper('courts', 'Number of courts', s().courts.length, 1, 8)}
-    <p class="muted">Choose 1 to 8. Reducing the count removes the highest-numbered courts first. Finish games and move or remove their check-ins before saving.</p>`,
+    ${stepper('courts', 'Number of courts', s().courts.length, 1, null)}
+    <p class="muted">Enter the total number of courts. Reducing the count removes the highest-numbered courts first. Finish games and move or remove their check-ins before saving.</p>`,
     'Save court count');
 }
 
-function settingsSheet(){formSheet('Session settings','settings-form',`${field('sessionTitle','Session name','text',s().session.title,'required maxlength="100"')}<h3>Courts & play</h3>${stepper('courts','Number of courts',s().courts.length,1,8)}${picker('openSize','Open Play',[{value:4,label:'Doubles - four players'},{value:2,label:'Singles - two players'}],s().settings.openSize)}${picker('matching','Matchmaking',[{value:'mixed',label:'Mixed skills'},{value:'same',label:'Same skill'}],s().settings.matching)}<h3>Session color</h3><accent-picker value="${s().settings.accent}"></accent-picker><div class="history-actions">${btn('Save event to my history','save-history','','secondary')}${btn('Start a new session','new-session','','quiet')}<p class="muted">No account is needed to play. Saving event history across devices is optional.</p></div>`);}
+function settingsSheet(){formSheet('Session settings','settings-form',`${field('sessionTitle','Session name','text',s().session.title,'required maxlength="100"')}<h3>Courts & play</h3>${stepper('courts','Number of courts',s().courts.length,1,null)}${picker('openSize','Open Play',[{value:4,label:'Doubles - four players'},{value:2,label:'Singles - two players'}],s().settings.openSize)}${picker('matching','Matchmaking',[{value:'mixed',label:'Mixed skills'},{value:'same',label:'Same skill'}],s().settings.matching)}<h3>Session color</h3><accent-picker value="${s().settings.accent}"></accent-picker><div class="history-actions">${btn('Save event to my history','save-history','','secondary')}${btn('Start a new session','new-session','','quiet')}<p class="muted">No account is needed to play. Saving event history across devices is optional.</p></div>`);}
 
 function scoringFields(tournament) {
   const stages = [
     { stage: 'early', name: 'earlyTarget', label: 'Early rounds / pool games', glyph: 'court' },
     { stage: 'semifinal', name: 'semifinalTarget', label: 'Semifinals', glyph: 'bracket' },
     { stage: 'final', name: 'finalTarget', label: 'Finals', glyph: 'trophy' },
+    { stage: 'thirdPlace', name: 'thirdPlaceTarget', label: 'Third place', glyph: 'flag' },
   ];
   return `
     <fieldset class="stage-editor">
@@ -937,7 +991,7 @@ function scoringFields(tournament) {
       <p id="stage-target-help" class="stage-editor-help">Set the points needed to win at each stage. Choose 1 to 99.</p>
       <div class="stage-targets">
         ${stages.map(({stage, name, label, glyph}) => `
-          <div class="stage-card stage-card--${stage}">
+          <fieldset class="stage-card stage-card--${stage}" ${stage==='thirdPlace'&&!tournament.playForThird?'hidden disabled':''}>
             <div class="stage-card-title">
               <span class="stage-card-icon">${icon(glyph)}</span>
               <label for="field-${name}">${label}</label>
@@ -945,10 +999,10 @@ function scoringFields(tournament) {
             <div class="stage-point-control">
               <button type="button" data-step="-1" aria-label="Decrease ${label} target">${icon('minus')}</button>
               <input id="field-${name}" name="${name}" type="number" inputmode="numeric" min="1" max="99" step="1"
-                value="${esc(tournament.roundTargets?.[stage] ?? tournament.target)}" aria-describedby="stage-target-help" required>
+                value="${esc(tournamentTarget(tournament,stage))}" aria-describedby="stage-target-help" required>
               <button type="button" data-step="1" aria-label="Increase ${label} target">${icon('plus')}</button>
             </div>
-          </div>`).join('')}
+          </fieldset>`).join('')}
       </div>
       <div class="stage-margin">
         ${stepper('margin', 'Win by', tournament.margin, 1, 5)}
@@ -956,7 +1010,7 @@ function scoringFields(tournament) {
       </div>
       <details class="stage-format-help">
         <summary>How stages are applied ${icon('chevron')}</summary>
-        <p>Pool and round-robin games use the early-round target. In double elimination, the upper and lower bracket finals use the semifinal target. The grand final, reset final, and third-place match use the final target.</p>
+        <p>Pool and round-robin games use the early-round target. In double elimination, the upper and lower bracket finals use the semifinal target. The grand final and reset final use the finals target. The third-place match has its own target.</p>
       </details>
     </fieldset>`;
 }
@@ -967,7 +1021,7 @@ function thirdPlaceField(tournament){
         aria-describedby="third-place-help" ${tournament.playForThird?'checked':''}>
       <span>Play a third-place match</span>
     </label>
-    <p id="third-place-help">With at least four entrants in the knockout draw, the two semifinal losers play for third using the Finals scoring target.</p>
+    <p id="third-place-help">With at least four entrants in the knockout draw, the two semifinal losers play for third. Set its point target under Scoring targets.</p>
   </div>`;
 }
 function tournamentScoringSheet(){
@@ -1009,7 +1063,7 @@ function tournamentCourtsSheet(){
     ${tournamentCourtFields(event.courtIds)}`,'Save court selection');
 }
 function eventSheet(){
-  const targets=scoringFields({target:11,margin:2,roundTargets:{early:11,semifinal:15,final:21}});
+  const targets=scoringFields({target:11,margin:2,roundTargets:{early:11,semifinal:15,final:21,thirdPlace:15}});
   formSheet('Create a tournament','event-form',`
     ${s().tournament?'<div class="callout">This replaces the active event after confirmation. Previous results are retained in the event archive.</div>':''}
     ${field('name','Tournament name','text','Dill Next Cup','required maxlength="80"')}
@@ -1027,17 +1081,21 @@ function eventSheet(){
   `,'Create event');
 }
 dialog.addEventListener('change',event=>{
-  if(event.target.name==='courtPolicy'){
-    const list=event.target.form.querySelector('.tournament-court-list');
-    list.hidden=list.disabled=event.target.value==='shared';
+  const {name,form,value}=event.target;
+  if(name==='courtPolicy'){
+    const list=form.querySelector('.tournament-court-list');
+    list.hidden=list.disabled=value==='shared';
     return;
   }
-  if(event.target.name!=='format'||event.target.form?.id!=='event-form')return;
-  const supported=supportsThirdPlace({format:event.target.value});
-  const option=dialog.querySelector('.third-place-option');
-  option.hidden=!supported;
-  option.querySelector('input').disabled=!supported;
-  dialog.querySelector('.pool-options').hidden=!hasPlayoffs({format:event.target.value});
+  if(name==='format'&&form?.id==='event-form'){
+    const supported=supportsThirdPlace({format:value});
+    form.querySelector('.third-place-option').hidden=!supported;
+    form.elements.playForThird.disabled=!supported;
+    form.querySelector('.pool-options').hidden=!hasPlayoffs({format:value});
+  }else if(name!=='playForThird')return;
+  const toggle=form.elements.playForThird;
+  const card=form.querySelector('.stage-card--thirdPlace');
+  card.hidden=card.disabled=toggle.disabled||!toggle.checked;
 });
 dialog.addEventListener('invalid',event=>{
   const section=event.target.closest('.event-options');
@@ -1076,6 +1134,73 @@ function editCalledLineupSheet(id) {
   const form=dialog.querySelector('#called-lineup-form');
   for(const slot of form.querySelectorAll('input[name^="side"]'))slot.dataset.previous=slot.value;
 }
+function pairMatchSheet(id){
+  const court=availableMatchCourts('open').find(item=>item.id===id);
+  if(!court)throw new Error('Choose a free Open Play court.');
+  const choices=availablePairMatchPlayers(s(),id).map(person=>{
+    const entry=courtCheckIn(s(),'open',undefined,person.id);
+    const partner=entry?.playerIds.find(id=>id!==person.id);
+    return {value:person.id,label:person.name,detail:partner?`Queued with ${player(s(),partner)?.name}`:entry?'Waiting in Open Play':'Available player'};
+  });
+  const options=[{value:'',label:'Choose player'},{value:'new',label:'Add a walk-in'},...choices];
+  formSheet(`Pair vs. pair · ${esc(court.name)}`,'pair-match-form',`
+    <input type="hidden" name="courtId" value="${court.id}">
+    <p><strong>To ${openCourtTarget(court)}, win by two.</strong> Book this court for a doubles game. Waiting players keep their places in the queue.</p>
+    <div class="called-lineup">
+      ${[0,1].map(side=>`<fieldset><legend>Pair ${side===0?'A':'B'}</legend>
+        ${[0,1].map(position=>{
+          const slot=`side${side}player${position}`;
+          return `${picker(slot,`Player ${position+1}`,options)}
+           <div data-pair-walk-in="${slot}" hidden>${field(slot+'Name',`Player ${position+1} name`,'text','','maxlength="60" disabled')}</div>`;
+        }).join('')}
+      </fieldset>`).join('')}
+    </div>
+  `,'Book court');
+}
+function playerLeftSheet(matchId){
+  const match=s().matches.find(game=>game.id===matchId);
+  if(match?.scoring?.winner!=null)throw new Error('Save the result first, then remove the player from the queue.');
+  if(!canHandleOpenDeparture(match)){
+    throw new Error('This game is no longer on a court.');
+  }
+  const fromScoring=scoringId===matchId;
+  const court=s().courts.find(item=>item.id===match.courtId);
+  openSheet('Player left',`<form id="player-left-form" class="sheet-form">
+    <input type="hidden" name="matchId" value="${esc(matchId)}">
+    <input type="hidden" name="expectedStatus" value="${esc(match.status)}">
+    <p><strong>${esc(court?.name||'Open Play')}</strong> · Select the player who left.</p>
+    ${picker('playerId','Who left?',[{value:'',label:'Choose player'},...match.sides.flatMap(side=>side.playerIds.map(id=>({value:id,label:player(s(),id)?.name||side.name})))])}
+    <div data-departure-replacement></div>
+    <p class="callout" data-departure-outcome>${departureNote(match,false)}</p>
+    <p class="form-error" role="alert"></p>
+    <div class="sheet-footer">
+      ${fromScoring?btn('Keep scoring','score',`data-id="${esc(matchId)}"`,'secondary'):btn('Keep game','close','','secondary')}
+      <button class="btn primary" type="submit" disabled>Remove player and release court</button>
+    </div>
+  </form>`);
+}
+function departureNote(match,replacing){
+  if(replacing)return 'The replacement takes this spot on court. The departing player is removed from the queue and any checked-in partner keeps their place.';
+  const release='The court opens for the next group. Only the departing player leaves the queue. Everyone else keeps their place.';
+  return match?.scoring?`${release} The live score will be discarded.`:release;
+}
+dialog.addEventListener('change',event=>{
+  const {form,name,value}=event.target;
+  if(form?.id!=='player-left-form'||!['playerId','replacementId'].includes(name))return;
+  const match=s().matches.find(game=>game.id===form.elements.matchId.value);
+  if(name==='playerId'){
+    const canReplace=Boolean(value)&&canEditCalledLineup(match);
+    const choices=canReplace?openReplacementPlayers(s(),match.id,value):[];
+    form.querySelector('[data-departure-replacement]').innerHTML=choices.length
+      ?picker('replacementId','Replacement (optional)',[{value:'',label:'No replacement'},...choices.map(person=>({value:person.id,label:person.name,detail:person.skill}))])
+      :canReplace?'<p class="muted">No eligible replacements are available.</p>':'';
+  }
+  const replacing=Boolean(form.elements.replacementId?.value);
+  const submit=form.querySelector('[type="submit"]');
+  submit.disabled=!form.elements.playerId.value;
+  submit.textContent=replacing?'Replace player':'Remove player and release court';
+  form.querySelector('[data-departure-outcome]').textContent=departureNote(match,replacing);
+});
 function updateLineupSlot(slot,playerId){
   const picker=slot.closest('.picker');
   const options=picker.querySelectorAll('[role="option"]');
@@ -1088,6 +1213,16 @@ function updateLineupSlot(slot,playerId){
 dialog.addEventListener('change',event=>{
   const slot=event.target;
   const form=slot.form;
+  if(form?.id==='pair-match-form'&&slot.name.startsWith('side')){
+    const entry=form.querySelector(`[data-pair-walk-in="${slot.name}"]`);
+    if(entry){
+      const input=entry.querySelector('input');
+      entry.hidden=input.disabled=slot.value!=='new';
+      input.required=!input.disabled;
+      if(!input.disabled)input.focus();
+    }
+    return;
+  }
   if(form?.id!=='called-lineup-form'||!slot.name.startsWith('side'))return;
   const other=[...form.querySelectorAll('input[name^="side"]')].find(input=>input!==slot&&input.value===slot.value);
   if(other){
@@ -1219,7 +1354,10 @@ function renderScoring(id, container=dialog.querySelector('#sheet-content'), sta
           ${complete ? btn('Save result','save-tracked',`data-id="${id}" ${available?'':'disabled'}`,'primary') : staff?'':btn('Report final score','report',`data-id="${id}"`,'quiet')}
         </div>
         <p class="form-error" role="alert"></p>
-        <small class="muted">${available?`${score.history.length} rallies recorded.${staff?'':' Closing keeps the score.'}`:'Reconnecting. Scoring is paused.'}</small>
+        <div class="score-secondary-actions">
+          <small class="muted">${available?`${score.history.length} rallies recorded.${staff?'':' Closing keeps the score.'}`:'Reconnecting. Scoring is paused.'}</small>
+          ${!staff&&!complete&&match.mode==='open'?btn('Player left','player-left',`data-id="${id}"`,'quiet small'):''}
+        </div>
       </div>
     </div>`;
   if(lastAction)container.querySelector(`[data-action="${lastAction}"]${lastSide!==undefined?`[data-side="${lastSide}"]`:''}`)?.focus({preventScroll:true});
@@ -1227,7 +1365,8 @@ function renderScoring(id, container=dialog.querySelector('#sheet-content'), sta
 
 function reportSheet(id, edit=false) {
   const m=s().matches.find(m=>m.id===id),points=m.result||m.scoring?.points||[0,0];
-  formSheet(edit?'Correct a result':'Report final score','report-form',`<input type="hidden" name="matchId" value="${id}"><input type="hidden" name="edit" value="${edit}"><div class="form-grid">${stepper('a',m.sides[0].name,points[0],0,999)}${stepper('b',m.sides[1].name,points[1],0,999)}</div><p class="muted">To ${gameRules(m).target}, win by ${gameRules(m).margin}. A final score ends at the first winning point.</p>${m.mode==='open'?'<label class="checkbox"><input type="checkbox" name="requeue" checked> Return players to the back of the queue</label>':''}${edit?'<p class="callout">If a later match has a court or a result, release its court or clear its result first.</p>':''}`,'Save result',edit?btn('Clear result','clear-result',`data-id="${id}"`,'quiet'):'' );
+  const queueControl=m.directPairing?'<p class="muted">Checked-in players keep their original queue places.</p>':m.mode==='open'?'<label class="checkbox"><input type="checkbox" name="requeue" checked> Return players to the back of the queue</label>':'';
+  formSheet(edit?'Correct a result':'Report final score','report-form',`<input type="hidden" name="matchId" value="${id}"><input type="hidden" name="edit" value="${edit}"><div class="form-grid">${stepper('a',m.sides[0].name,points[0],0,999)}${stepper('b',m.sides[1].name,points[1],0,999)}</div><p class="muted">To ${gameRules(m).target}, win by ${gameRules(m).margin}. A final score ends at the first winning point.</p>${queueControl}${edit?'<p class="callout">If a later match has a court or a result, release its court or clear its result first.</p>':''}`,'Save result',edit?btn('Clear result','clear-result',`data-id="${id}"`,'quiet'):'' );
 }
 function openCourtScoringSheet(id){
   const court=s().courts.find(item=>item.id===id);
@@ -1391,6 +1530,7 @@ document.addEventListener('click',async event=>{
     if(action==='court-toggle'){await doRun('court-status',{id,status:target.dataset.status});return;}
     if(action==='queue-action'){await doRun(action,{id,mode:target.dataset.mode,action:target.dataset.value});return;}
     if(action==='ready-all'){const e=s().open.find(e=>e.id===id);for(const pid of e.playerIds)await doRun('ready',{id,playerId:pid});return;}
+    if(action==='pair-match'){pairMatchSheet(id);return;}
     if(action==='edit-open-lineup'){editCalledLineupSheet(id);return;}
     if(action==='swap-called-sides'){
       const form=target.form;
@@ -1428,8 +1568,13 @@ document.addEventListener('click',async event=>{
     if(action==='clear-result'){await doRun('edit-result',{matchId:id,result:null},'Result cleared');closeSheet();return;}
     if(action==='release'){confirmSheet('Release this court?','This cancels the call and returns players to their queue positions. Live scoring will be discarded.','confirm-release',`data-id="${id}"`);return;}
     if(action==='confirm-release'){await doRun('cancel-match',{matchId:id},'Court released');closeSheet();return;}
+    if(action==='player-left'){playerLeftSheet(id);return;}
     if(action==='no-show'){const m=s().matches.find(m=>m.id===id);formSheet('Mark a no-show','no-show-form',`<input type="hidden" name="matchId" value="${id}">${picker('absent','Absent player',m.sides.flatMap(side=>side.playerIds).map(id=>({value:id,label:player(s(),id).name})))}<p>The absent player’s entry is paused. Other players return to their original queue positions.</p>`,'Cancel call');return;}
-    if(action==='finish-without'){confirmSheet('Finish without a score?','The game will be recorded as unscored and the players will return to the back of the queue.','confirm-without',`data-id="${id}"`);return;}
+    if(action==='finish-without'){
+      const match=s().matches.find(game=>game.id===id);
+      const note=match?.directPairing?'The game will be recorded as unscored. Checked-in players keep their queue places.':'The game will be recorded as unscored and the players will return to the back of the queue.';
+      confirmSheet('Finish without a score?',note,'confirm-without',`data-id="${id}"`);return;
+    }
     if(action==='confirm-without'){await doRun('save-result',{matchId:id,withoutScore:true},'Game completed');closeSheet();return;}
     if(action==='assign'){
       const match=s().matches.find(game=>game.id===id);
@@ -1500,9 +1645,21 @@ document.addEventListener('submit',async event=>{
     }
     if(form.id==='join-form')await doRun('join',{mode:data.mode,playerIds:[data.first,data.second].filter(Boolean)},'Players checked in');
     if(form.id==='move-court-form')await doRun('queue-action',{mode:data.mode,id:data.id,action:'move-court',courtId:data.courtId||null},'Queue updated');
+    if(form.id==='pair-match-form'){
+      const sides=[0,1].map(side=>[0,1].map(position=>{
+        const slot=`side${side}player${position}`;
+        return data[slot]==='new'?{name:data[slot+'Name'],skill:'Intermediate'}:data[slot];
+      }));
+      await doRun('book-pair-match',{courtId:data.courtId,sides},'Pair match booked. Start scoring from the court card.');
+    }
     if(form.id==='called-lineup-form'){
       const sides=[0,1].map(i=>[...form.querySelectorAll(`input[name^="side${i}player"]`)].map(slot=>slot.value));
       await doRun('edit-open-lineup',{matchId:data.matchId,sides,serving:Number(data.serving)},'Called lineup updated');
+    }
+    if(form.id==='player-left-form'){
+      const {matchId,playerId,replacementId,expectedStatus}=data;
+      await doRun('open-player-left',{matchId,playerId,expectedStatus,replacementId:replacementId||undefined},
+        replacementId?'Replacement added to the court':'Player removed and court released');
     }
     if(form.id==='clear-open-queue-form'){
       await doRun('clear-open-queue',{courtId:data.courtId||null,entryIds:fields.getAll('entryId')},'Waiting and paused entries cleared');
@@ -1541,7 +1698,10 @@ document.addEventListener('submit',async event=>{
       if(store.role!=='scorer'){scoringId=data.matchId;renderScoring(data.matchId);}
       return;
     }
-    if(form.id==='report-form')await doRun(data.edit==='true'?'edit-result':'save-result',{matchId:data.matchId,result:[Number(data.a),Number(data.b)],requeue:!!data.requeue},'Result saved');
+    if(form.id==='report-form'){
+      const match=s().matches.find(game=>game.id===data.matchId);
+      await doRun(data.edit==='true'?'edit-result':'save-result',{matchId:data.matchId,result:[Number(data.a),Number(data.b)],requeue:match?.directPairing||!!data.requeue},'Result saved');
+    }
     if(form.id==='assign-form')await doRun('assign-match',{matchId:data.matchId,courtId:data.courtId},'Court assigned');
     if(form.id==='no-show-form')await doRun('cancel-match',{matchId:data.matchId,absentId:data.absent},'Call cancelled; no-show paused');
     closeSheet();
@@ -1552,9 +1712,23 @@ dialog.addEventListener('cancel',()=>{scoringId=null;document.body.classList.rem
 dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeSheet();}});
 window.addEventListener('hashchange',()=>{if(location.hash!=='#main')readRoute();});
 store.addEventListener('change',render);
+const workspaceLaunch=document.querySelector('#workspace-launch');
+function dismissWorkspaceLaunch(animate=false){
+  if(!workspaceLaunch?.isConnected)return;
+  workspaceLaunch.setAttribute('aria-hidden','true');
+  if(!animate||window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+    workspaceLaunch.remove();
+    return;
+  }
+  workspaceLaunch.classList.add('is-ready');
+  const fade=workspaceLaunch.getAnimations().find(animation=>animation.animationName==='launch-dismiss');
+  if(fade)fade.finished.then(()=>workspaceLaunch.remove(),()=>workspaceLaunch.remove());
+  else workspaceLaunch.remove();
+}
 try {
   await store.init();
   readRoute();
+  dismissWorkspaceLaunch(true);
   const url=new URL(location.href);
   if(url.searchParams.has('shareScore')&&organizer()){
     const matchId=url.searchParams.get('shareScore');
@@ -1569,6 +1743,7 @@ try {
     await shareSheet(courtId&&Object.hasOwn(modes,kind)?{courtId,mode:kind}:null);
   }
 }catch(error){
+  dismissWorkspaceLaunch();
   store.status='Setup needed';renderHeader();
   main.innerHTML=store.role==='scorer'
     ? `<section class="welcome"><h1>Couldn’t connect to staff scoring</h1><p>Check your connection and try again.</p>${btn('Try again','reload','','primary')}</section>`
