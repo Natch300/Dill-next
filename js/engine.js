@@ -102,6 +102,17 @@ export function clearableOpenEntries(s, courtId) {
   return queueEntries(s, 'open', courtId).filter(entry =>
     ['waiting', 'paused'].includes(entry.status) && entryPlayers(entry).every(id => !busy.has(id)));
 }
+export function canClearTournamentEntrants(tournament, matches) {
+  return Boolean(tournamentOngoing(tournament) && (tournament.entrants.length || tournament.pairingPlayerIds?.length) && !matches.some(match =>
+    match.eventId === tournament.id && (match.courtId || match.started || match.finished || match.scoring ||
+      match.result || ['assigned', 'playing', 'final'].includes(match.status))));
+}
+function removeTournamentPairingPlayers(tournament, playerIds) {
+  if (!tournament?.pairingPlayerIds) return;
+  const remaining = tournament.pairingPlayerIds.filter(id => !playerIds.includes(id));
+  if (remaining.length) tournament.pairingPlayerIds = remaining;
+  else delete tournament.pairingPlayerIds;
+}
 function openEntriesByPlayer(s) {
   return new Map(s.open.flatMap(entry => entry.playerIds.map(id => [id, entry])));
 }
@@ -274,7 +285,15 @@ export function dispatch(input, command, payload = {}) {
       const ids = [uid()];
       let next = dispatch(s, 'add-player', { id: ids[0], name: p.name, skill: p.skill });
       if (p.partner) { ids.push(uid()); next = dispatch(next, 'add-player', { id: ids[1], name: p.partner, skill: p.skill }); }
-      if (mode === 'tournament' && p.courtId == null) return next;
+      if (mode === 'tournament' && p.courtId == null) {
+        if (!p.eventId) return next;
+        const tournament = next.tournament;
+        if (tournament?.id !== p.eventId || tournament.status !== 'registration') {
+          fail('Open the current tournament registration to add a player to the pairing board.');
+        }
+        tournament.pairingPlayerIds = [...(tournament.pairingPlayerIds ?? []), ...ids];
+        return next;
+      }
       return dispatch(next, 'join', { mode, courtId: p.courtId, eventId: p.eventId, playerIds: ids, name: p.team });
     }
     case 'add-player': {
@@ -636,13 +655,27 @@ export function dispatch(input, command, payload = {}) {
       for(const game of s.matches.filter(g=>g.eventId===t.id&&(g.started||g.scoring||g.result)))game.rules=tournamentRules(t,game,s.matches);
       t.roundTargets=targets;t.margin=margin;break;
     }
+    case 'stage-tournament-player': {
+      const tournament = s.tournament;
+      if (tournament?.id !== p.eventId || tournament?.status !== 'registration') {
+        fail('Open the current tournament registration to add a player to the pairing board.');
+      }
+      if (!player(s, p.playerId)) fail('Choose a saved player.');
+      const staged = tournament.pairingPlayerIds ?? [];
+      if (!staged.includes(p.playerId) && !tournament.entrants.some(entrant => entrant.playerIds.includes(p.playerId))) {
+        tournament.pairingPlayerIds = [...staged, p.playerId];
+      }
+      break;
+    }
     case 'register-entrant': {
       const t = s.tournament; if (!t || t.status !== 'registration') fail('Registration is closed.');
       const size = t.division.includes('doubles') ? 2 : 1;
       if (p.playerIds.length !== size || new Set(p.playerIds).size !== size || p.playerIds.some(id => !player(s, id))) fail(`Select ${size} distinct registered player${size > 1 ? 's' : ''}.`);
       if (t.entrants.some(e => e.playerIds.some(id => p.playerIds.includes(id)))) fail('A player is already registered in this tournament.');
       if (t.entrants.length >= 24) fail('The tournament is limited to 24 entrants.');
-      t.entrants.push({ id: uid(), name: String(p.name || p.playerIds.map(id => player(s, id).name).join(' & ')).slice(0, 80), playerIds: p.playerIds }); break;
+      t.entrants.push({ id: uid(), name: String(p.name || p.playerIds.map(id => player(s, id).name).join(' & ')).slice(0, 80), playerIds: p.playerIds });
+      removeTournamentPairingPlayers(t, p.playerIds);
+      break;
     }
     case 'advance-playoffs': {
       const t=s.tournament;
@@ -678,6 +711,7 @@ export function dispatch(input, command, payload = {}) {
       entry.playerIds=ids.map(id=>id===p.outgoingId?replacement.id:id);
       if(entry.name===autoName)entry.name=entry.playerIds.map(id=>player(s,id).name).join(' & ');
       if(mode==='tournament'){
+        removeTournamentPairingPlayers(t, [replacement.id]);
         const arrival = courtCheckIn(s, mode, undefined, p.outgoingId);
         if (arrival) {
           const replacementArrived = courtCheckIn(s, mode, undefined, replacement.id);
@@ -703,15 +737,41 @@ export function dispatch(input, command, payload = {}) {
       const oldIds=new Set(t.entrants.map(e=>e.id));
       t.entrants=rows.map(row=>({id:oldIds.has(row.id)?row.id:uid(),name:String(row.name||row.playerIds.map(id=>player(s,id).name).join(' & ')).slice(0,80),playerIds:[...row.playerIds]}));
       if(new Set(t.entrants.map(e=>e.id)).size!==t.entrants.length)fail('Each team needs its own position.');
+      removeTournamentPairingPlayers(t, ids);
       break;
     }
     case 'remove-entrant': if (s.tournament?.status !== 'registration') fail('Registration is closed.'); s.tournament.entrants = s.tournament.entrants.filter(e => e.id !== p.id); break;
+    case 'clear-entrants': {
+      const t = s.tournament;
+      if (!t || t.id !== p.eventId) fail('Open the current tournament to clear its entrants.');
+      const staged = t.pairingPlayerIds ?? [];
+      if (!t.entrants.length && !staged.length) fail('There are no tournament entrants to clear.');
+      if (!canClearTournamentEntrants(t, s.matches)) fail('Entrants can only be cleared before assigning courts or playing matches.');
+      if (!Array.isArray(p.entryIds) || p.entryIds.length !== t.entrants.length ||
+          t.entrants.some((entrant, i) => entrant.id !== p.entryIds[i])) {
+        fail('The entrant list changed. Review it before clearing.');
+      }
+      const confirmedStaged = p.pairingPlayerIds ?? [];
+      if (!Array.isArray(confirmedStaged) || confirmedStaged.length !== staged.length ||
+          staged.some((id, i) => id !== confirmedStaged[i])) {
+        fail('The pairing board player list changed. Review it before clearing.');
+      }
+      const hasDraw = s.matches.some(match => match.eventId === t.id);
+      if (p.discardDraw !== hasDraw) fail('The tournament draw changed. Review it before clearing entrants.');
+      if (hasDraw) s.matches = s.matches.filter(match => match.eventId !== t.id);
+      t.entrants = [];
+      delete t.pairingPlayerIds;
+      t.qualifiers = [];
+      t.status = 'registration';
+      break;
+    }
     case 'generate-tournament': if (s.tournament?.status !== 'registration') fail('Create a tournament first.'); s.matches.push(...generateTournament(s.tournament)); s.tournament.status = 'active'; break;
     case 'assign-match': if (m.status !== 'ready') fail('This match is not ready.'); assign(s, m, p.courtId); break;
     case 'clean-demo': {
       const ids = new Set(s.players.filter(p => p.demo).map(p => p.id));
       if (active(s).some(m => m.sides.some(side => side.playerIds.some(id => ids.has(id))))) fail('Release active demo games first.');
       if (s.tournament?.entrants.some(e => e.playerIds.some(id => ids.has(id)))) { s.events.push(s.tournament); s.tournament = null; }
+      removeTournamentPairingPlayers(s.tournament, [...ids]);
       s.players = s.players.filter(p => !p.demo); s.open = s.open.filter(e => !e.playerIds.some(id => ids.has(id)));
       s.courtCheckIns = queueEntries(s, 'tournament').filter(entry => !entry.playerIds.some(id => ids.has(id)));
       s.matches = s.matches.filter(m => !m.sides.some(side => side?.playerIds.some(id => ids.has(id))));

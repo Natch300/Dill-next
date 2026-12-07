@@ -10,7 +10,9 @@ npm run build
 npm start
 ```
 
-Open **http://localhost:5173** and select **Start Open Play**. Requires Node.js 22+. After dependencies are installed and assets built, the local server works without internet. The hosted site needs internet to load; it is not an offline PWA.
+Open **http://localhost:5173** and select **Start Open Play**. Requires Node.js 22+. After dependencies are installed and assets built, the local server works without internet. Open Play, tournament brackets, scoring, and Court Display use this browser's data. Shared check-in, staff scoring links, and account history need internet.
+
+On localhost, **Start Open Play** opens your saved browser session even if you previously enabled phone check-in. When connected, **Play modes → Resume shared session** opens the online copy. Changes you make to the local copy after sharing stay separate from the online copy.
 
 The public homepage uses GSAP for entrances, Lenis for pointer scrolling, and React Bits' Spotlight Card for the pairing preview. These assets are served locally and the homepage follows the device's reduced-motion preference. Spotlight Card source and its license are in `ui/react-bits`. [React Bits source revision](https://github.com/DavidHDev/react-bits/tree/a30a9da9b40a91c5672fc8cd77785719e8e5b1e6/src/content/Components/SpotlightCard)
 
@@ -35,7 +37,7 @@ The separate `dist-apk/` folder contains the web assets for a future Android wra
 6. Optionally choose **Save event to my history**, sign in, confirm the event name and save.
 7. **Session settings > Start a new session** clears working players, queues and results while retaining court settings. Save history first if wanted. Active games must be finished or released.
 
-The working session persists in this browser. Tabs on the same origin share it; other devices do not. Clearing site data removes it. The existing `dill-next-offline-v1` key is retained to preserve data, but the product is now **Open Play**. Primary link: `club.html?play=1#open/queue`. Old offline links still work.
+The working session persists in this browser and is available to tabs on the same origin. Clearing site data removes it. Open the local workspace directly at `club.html?offline=1#open/queue`.
 
 ## Court queues and QR check-in
 
@@ -81,7 +83,9 @@ Choose **Reserve selected courts** when creating a tournament, or edit the selec
 
 Drag players from the side list into partner slots. Dropping an assigned player onto an occupied slot swaps them. Active and paused Open Play participants cannot be rearranged. New pairs take the later partner's queue time. Players left out remain queued; moving one partner leaves the other as a solo entry. Saving partners does not call a court.
 
-Create a tournament first, arrange its players on **Pairing board**, then use **Bracket preview**. Drop players into opening slots or swap whole teams by their headings. Save the lineup, then **Generate matches** in Entrants. After generation, seeds and opponents stay fixed, but **Substitute player** remains available in Entrants and Pairing board.
+Create a tournament first, arrange its players on **Pairing board**, then use **Bracket preview**. Drop players into opening slots or swap whole teams by their headings. Save the lineup, then choose **Generate matches** in Entrants. **Substitute player** remains available after generation and keeps the team's seeds and opponents.
+
+Choose **Tournament → Entrants → Clear entrants** to start the lineup over. Clearing also removes an unplayed draw and reopens registration. The action is available before assigning or starting a match, and keeps player profiles, court check-ins, and the Open Play queue.
 
 Formats: single elimination, double elimination, round robin, and pool play with playoffs. The legacy `playoffs` format remains supported; `pool` now also advances to playoffs. Up to 24 entrants; doubles need two distinct players per entrant. Byes and later rounds are automatic. Pools need at least three entrants each; playoff seeds come from completed pool results. Double elimination includes a conditional reset final.
 
@@ -94,6 +98,8 @@ Choose **Substitute player** in Tournament > Entrants or Pairing board, select t
 Finish or release the team's active game first. A substitute cannot already be on a court or in another team in that tournament. In Open Play, use **Substitute** on a waiting or paused entry. The updated entry moves to the back of the queue and its readiness resets. Past results retain the original player.
 
 Tap a name and then a slot instead of dragging. Keyboard users can use Tab and Enter. Phone grips support dragging with edge scrolling. Drafts survive changing play tabs, but not reload. Concurrent updates keep the draft visible and block saving until the saved lineup is reloaded.
+
+The Open Play player list follows the selected court’s waiting queue. Tournament lists entrants and players added to its Pairing Board. To bring someone back from the saved roster, choose **Add player → Use an existing player** on either board. Clearing a queue or tournament lineup removes its players from that board.
 
 The player list, page position and horizontal bracket scroll stay in place after drops and board updates.
 

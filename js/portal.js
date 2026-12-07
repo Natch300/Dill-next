@@ -2,17 +2,20 @@
 import {EventHistory, HISTORY_DRAFT} from './event-history.js';
 import {smoothLandingScroll, startLandingMotion, stopLandingMotion} from './landing-motion.js';
 import {formats, tournamentPodium, tournamentStage, tournamentStatus} from './tournament.js';
+import {isLocalhost, LOCAL_PLAY_URL} from './runtime-mode.js';
 
 const main = document.querySelector('#main');
 const header = document.querySelector('#portal-header');
 const footer = document.querySelector('#portal-footer');
 let historyStore, notice = '', renderId = 0;
 
-function playUrl() {
+function sharedPlayUrl() {
   const saved = localStorage.getItem('dill-next-active-play') || '';
-  return /^club\.html\?session=[a-f0-9-]{36}&live=1#open\/queue$/.test(saved) ? saved : 'club.html?play=1#open/queue';
+  return /^club\.html\?session=[a-f0-9-]{36}&live=1#open\/queue$/.test(saved) ? saved : '';
 }
 
+const playOnDevice = () => isLocalhost(location.hostname) || !navigator.onLine;
+const playUrl = () => playOnDevice() ? LOCAL_PLAY_URL : sharedPlayUrl() || 'club.html?play=1#open/queue';
 const sessionLink = route => escape(playUrl().split('#')[0] + '#' + route);
 const arrow = '<span class="action-arrow" aria-hidden="true">&#8599;</span>';
 const startLink = (label = 'Start Open Play', style = 'primary') =>
@@ -37,6 +40,7 @@ function modeTiles() {
 }
 
 function chrome() {
+  const shared = playOnDevice() && navigator.onLine ? sharedPlayUrl() : '';
   header.innerHTML = `
     <div class="portal-frame portal-nav">
       ${brand()}
@@ -55,6 +59,7 @@ function chrome() {
               <p class="menu-label">Organizer tools</p>
               <a class="menu-tool" href="${sessionLink('open/pairing')}">${icon('people')} <span>Pairing board</span> ${arrow}</a>
               <a class="menu-tool" href="${sessionLink('display')}">${icon('monitor')} <span>Court display</span> ${arrow}</a>
+              ${shared ? `<a class="menu-tool" href="${escape(shared)}">${icon('globe')} <span>Resume shared session</span> ${arrow}</a>` : ''}
               <a class="menu-tool" href="#history">${icon('clock')} <span>Event history</span> ${arrow}</a>
               <a class="menu-tool menu-mobile" href="#how">${icon('layout')} <span>How it works</span> ${arrow}</a>
             </div>
@@ -81,12 +86,12 @@ function chrome() {
         <nav aria-label="Support" class="footer-group"><h2>Help</h2>
           <a href="#how">How it works</a>
           <a href="#faq">Common questions</a>
-          <a href="club.html?play=1#open/queue">Play on this device</a>
+          <a href="${LOCAL_PLAY_URL}">Play on this device</a>
         </nav>
       </div>
       <div class="footer-base">
         <span class="footer-description">Pickleball session manager</span>
-        <nav aria-label="Support" class="footer-quick-links"><a href="#faq">Questions</a><a href="club.html?play=1#open/queue">Play on this device</a></nav>
+        <nav aria-label="Support" class="footer-quick-links"><a href="#faq">Questions</a><a href="${LOCAL_PLAY_URL}">Play on this device</a></nav>
         <a href="#home" data-back-to-top>Back to top <span aria-hidden="true">&#8593;</span></a>
       </div>
     </div>`;

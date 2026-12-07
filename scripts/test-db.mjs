@@ -937,5 +937,51 @@ await check('an Open Play departure updates existing staff scoring links or expi
   assert.deepEqual(availableBoard.payload.matches,[]);
   assert.equal(availableBoard.payload.open.some(entry=>entry.playerIds.includes(cal)),false);
 });
+await check('clearing an unplayed shared tournament preserves arrivals, reservations, and its court QR',async()=>{
+  let state=emptyState();
+  const [tournamentCourt,openCourt]=state.courts;
+  state=dispatch(state,'new-tournament',{name:'Weekend tournament',division:'Open singles',courtIds:[tournamentCourt.id]});
+  for(const name of ['Adrian','Robin','Dani']){
+    state=dispatch(state,'add-player',{name,skill:'Intermediate'});
+    state=dispatch(state,'register-entrant',{playerIds:[state.players.at(-1).id]});
+  }
+  state=dispatch(state,'register-and-join',{name:'Open Play player',skill:'Beginner',mode:'open',courtId:openCourt.id});
+  const stagedPlayerId=state.open[0].playerIds[0];
+  state=dispatch(state,'stage-tournament-player',{eventId:state.tournament.id,playerId:stagedPlayerId});
+  state=dispatch(state,'generate-tournament');
+  assert(state.matches.some(match=>match.status==='bye'));
+
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const invite=await rpc('create_court_invite',[session.club_id,tournamentCourt.id,'tournament',12]);
+  await as(guest);
+  await rpc('accept_invite',[invite.token]);
+  await rpc('guest_action',[invite.token,'join',{name:'Tournament arrival',skill:'Beginner'}]);
+
+  await as(org);
+  const {payload,version}=(await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const eventId=payload.tournament.id;
+  assert.deepEqual(payload.tournament.pairingPlayerIds,[stagedPlayerId]);
+  const updated=dispatch(payload,'clear-entrants',{
+    eventId,entryIds:payload.tournament.entrants.map(entry=>entry.id),pairingPlayerIds:[stagedPlayerId],discardDraw:true,
+  });
+  const saved=await rpc('commit_club',[session.club_id,version,updated,'clear-entrants']);
+  const cleared=saved.payload;
+  assert.equal(cleared.tournament.id,eventId);
+  assert.equal(cleared.tournament.status,'registration');
+  assert.deepEqual(cleared.tournament.entrants,[]);
+  assert.equal(cleared.tournament.pairingPlayerIds,undefined);
+  assert.deepEqual(cleared.matches,[]);
+  assert.deepEqual(cleared.tournament.courtIds,[tournamentCourt.id]);
+  assert.deepEqual(cleared.players,payload.players);
+  assert.deepEqual(cleared.open,payload.open);
+  assert.deepEqual(cleared.courtCheckIns,payload.courtCheckIns);
+
+  await as(guest);
+  const board=await rpc('read_board',[invite.token]);
+  assert.equal(board.payload.tournament.status,'registration');
+  assert.deepEqual(board.payload.matches,[]);
+  assert.equal(board.payload.courtCheckIns[0].name,'Tournament arrival');
+});
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

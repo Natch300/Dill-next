@@ -7,7 +7,7 @@ import {tournamentRules} from '../js/tournament.js';
 await mkdir('test-results',{recursive:true});
 const browser=await chromium.launch({headless:true,channel:'chromium'}),base=process.env.TEST_ORIGIN||'http://localhost:5173';
 const context=await browser.newContext({viewport:{width:1440,height:1000}}),page=await context.newPage(),errors=[];
-let seed=emptyOfflineState();for(let i=1;i<=24;i++)seed=dispatch(seed,'add-player',{name:`Player ${String(i).padStart(2,'0')}`,skill:'Intermediate'});
+let seed=emptyOfflineState();for(let i=1;i<=24;i++)seed=dispatch(seed,'register-and-join',{name:`Player ${String(i).padStart(2,'0')}`,skill:'Intermediate',mode:'open'});
 await context.addInitScript(({key,state})=>{if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({state,version:1}));},{key:OFFLINE_KEY,state:seed});
 page.on('pageerror',e=>errors.push(e.message));
 const read=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)),OFFLINE_KEY);

@@ -1,11 +1,12 @@
 import {stageHistory} from './event-history.js';
 import { ClubStore } from './club-store.js';
 import { PairingBoard } from './pairing-board.js';
-import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt, availablePairMatchPlayers, openReplacementPlayers } from './engine.js';
+import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt, availablePairMatchPlayers, openReplacementPlayers, canClearTournamentEntrants } from './engine.js';
 import { COURT_CAPACITY, courtPlayerIds, courtCheckIn } from './court-queues.js';
 import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage, tournamentTarget, tournamentPodium } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
 import { escapeHTML as esc, icon, brandMark, button as btn, picker, field, stepper, initials, formatDate, contrastText, setupComponents } from './components.js';
+import { LOCAL_PLAY_URL } from './runtime-mode.js';
 
 const store = new ClubStore();
 const main = document.querySelector('#main'), dialog = document.querySelector('#sheet');
@@ -218,7 +219,7 @@ function render() {
   shellObserver.observe(dock);
   if (store.role === 'display' || mode === 'display') { main.innerHTML = displayView(); return; }
   if (['guest','member'].includes(store.role)) { document.body.classList.add('player-mode'); main.innerHTML = guestView() + (store.role==='member'?`<section class="member-courts"><h2>Club court board</h2><div class="court-grid">${s().courts.map(c=>courtCard(c,true)).join('')}</div></section>`:''); return; } document.body.classList.remove('player-mode');
-  if(store.role==='visitor'){main.innerHTML=`<section class="welcome"><h1>This is a shared session.</h1><p>Open the player check-in link from its organizer. To manage it, use the browser that started the session.</p><a class="btn primary" href="club.html?play=1#open/queue">Open Play on this device</a></section>`;return;}
+  if(store.role==='visitor'){main.innerHTML=`<section class="welcome"><h1>This is a shared session.</h1><p>Open the player check-in link from its organizer. To manage it, use the browser that started the session.</p><a class="btn primary" href="${LOCAL_PLAY_URL}">Open Play on this device</a></section>`;return;}
   main.innerHTML = `${sessionOverview()}
     ${sectionNavigation()}
     ${workspaceView()}
@@ -664,6 +665,25 @@ function tournamentWinnersView(tournament){
     ${previousTournamentsView()}
   </div>`;
 }
+function tournamentEntrantsView(tournament, meta){
+  const registration=tournament.status==='registration';
+  const entrants=tournament.entrants;
+  const clear=canClearTournamentEntrants(tournament,s().matches)?btn('Clear entrants','clear-entrants','','quiet'):'';
+  const register=registration&&entrants.length?btn(icon('plus')+' Register entrant','register','','secondary'):'';
+  return `<section class="panel">${meta}
+    <div class="section-title">
+      <h3>Entrants <span class="count">${entrants.length}/24</span></h3>
+      ${clear||register?`<div class="row">${clear}${register}</div>`:''}
+    </div>
+    ${entrants.map((entrant,i)=>`<div class="queue-row">
+      <span class="queue-position">${i+1}</span>
+      <div class="queue-person"><strong>${esc(entrant.name)}</strong><small>${entrant.playerIds.map(id=>esc(player(s(),id)?.name)).join(' & ')}</small></div>
+      ${entrant.pool?badge('Pool '+entrant.pool):''}
+      ${btn('Substitute player','substitute',`data-mode="tournament" data-id="${esc(entrant.id)}"`,'secondary')}
+      ${registration?btn(icon('close'),'remove-entrant',`data-id="${esc(entrant.id)}" aria-label="Remove ${esc(entrant.name)}"`,'icon-btn quiet'):''}
+    </div>`).join('')||empty('Who’s in?','Register singles or doubles entrants. Each player can appear once.',btn('Register entrant','register','','primary'))}
+  </section>`;
+}
 function tournamentView() {
   if(tab==='winners')return tournamentWinnersView(s().tournament);
   const t=s().tournament;if(!t)return empty('Make it a tournament.','Set the format, invite your players, and let the games begin.',btn('Create tournament','new-event','','primary'));
@@ -682,7 +702,7 @@ function tournamentView() {
   const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${targets}, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${saveTournamentButton(t)}${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
   const winnersLink=t.status==='completed'?'<a class="btn secondary tournament-winners-link" href="#tournament/winners">View winners</a>':'';
   const meta=eventSummary+playoffNotice+winnersLink;
-  if(tab==='entries')return `<section class="panel">${meta}<div class="section-title"><h3>Entrants <span class="count">${t.entrants.length}/24</span></h3>${t.status==='registration'?btn(icon('plus')+' Register entrant','register','','secondary'):''}</div>${t.entrants.map((e,i)=>`<div class="queue-row"><span class="queue-position">${i+1}</span><div class="queue-person"><strong>${esc(e.name)}</strong><small>${e.playerIds.map(id=>esc(player(s(),id)?.name)).join(' & ')}</small></div>${e.pool?badge('Pool '+e.pool):''}${btn('Substitute player','substitute',`data-mode="tournament" data-id="${e.id}"`,'secondary')}${t.status==='registration'?btn(icon('close'),'remove-entrant',`data-id="${e.id}" aria-label="Remove ${esc(e.name)}"`,'icon-btn quiet'):''}</div>`).join('')||empty('Who’s in?','Register singles or doubles entrants. Each player can appear once.',btn('Register entrant','register','','primary'))}</section>`;
+  if(tab==='entries')return tournamentEntrantsView(t,meta);
   if(tab==='standings')return `<section class="panel">${meta}${['round','pool','playoffs'].includes(t.format)?`${[...new Set(t.entrants.map(e=>e.pool).filter(Boolean))].map(pool=>`<h3>${t.format==='round'?'Overall standings':'Pool '+pool}</h3>${standingsTable(standings(t,matches,pool))}`).join('')}<p class="rules-note">Ranked by wins, point difference, then points scored. Registration order breaks remaining ties. Playoff results do not count toward pool standings.</p>${t.qualifiers?.length?`<h3>Playoff qualifiers</h3>${t.qualifiers.map(q=>`<div class="queue-row"><strong>Seed ${q.seed}</strong><span>${esc(t.entrants.find(e=>e.id===q.id)?.name)}</span><small>Pool ${q.pool} · finish ${q.finish}</small></div>`).join('')}<p class="rules-note">Qualifiers seeded by pool finish, win rate, point difference per game, points per game, then registration order.</p>`:''}`:empty('Follow the bracket.','Elimination tournaments determine the winner through their final match.',`<a class="btn primary" href="#tournament/bracket">Open bracket</a>`)}</section>`;
   if(t.status==='registration')return `<section class="panel">${meta}${empty('Build your starting lineup.','Add at least two entrants, then generate matches.',`<a class="btn primary" href="#tournament/entries">Manage entrants</a>`)}</section>`;
   if(tab==='bracket') {
@@ -951,6 +971,9 @@ const playerOptions = (includeNone=false) => [...(includeNone?[{value:'',label:'
 function addPlayerSheet(courtId = routeCourtId) {
   const isTournament=mode==='tournament';
   const court=s().courts.find(item=>item.id===courtId);
+  const pairingEvent=isTournament&&!court&&tab==='pairing'?s().tournament:null;
+  const listedPlayers=new Set(pairingEvent?[...pairingEvent.entrants.flatMap(entrant=>entrant.playerIds),...(pairingEvent.pairingPlayerIds??[])]:[]);
+  const savedPlayers=playerOptions().filter(option=>!listedPlayers.has(option.value));
   if(court&&!courtForMode(mode,court.id))throw new Error('Choose a court available for this play mode.');
   const allowPartner=isTournament?court&&s().tournament?.division.includes('doubles'):s().settings.openSize===4;
   const seating = court ? `<input type="hidden" name="courtId" value="${court.id}"><p class="callout">${esc(court.name)} · ${esc(modes[mode])} · ${courtCount(mode,court.id)}/${COURT_CAPACITY} places used</p>`
@@ -961,10 +984,11 @@ function addPlayerSheet(courtId = routeCourtId) {
     ${seating}
     ${allowPartner?field('partner','Partner’s name (optional)','text','','maxlength="60"'):''}
     <input type="hidden" name="mode" value="${mode}">
-    ${s().players.length?`<details><summary>Use an existing player</summary>${picker('existing','Club player',playerOptions())}
+    ${pairingEvent?`<input type="hidden" name="pairingEventId" value="${esc(pairingEvent.id)}">`:''}
+    ${savedPlayers.length?`<details><summary>Use an existing player</summary>${picker('existing','Club player',savedPlayers)}
       ${allowPartner?picker('existingPartner','Existing partner',playerOptions(true),''):''}
       ${btn('Add existing player','add-existing','','secondary')}</details>`:''}
-  `,court?'Check in':isTournament?'Create player':'Add to Open Play');
+  `,court?'Check in':pairingEvent?'Add to player list':isTournament?'Create player':'Add to Open Play');
 }
 function courtChoices(kind,exclude=null){
   return s().courts.filter(court=>court.status!=='closed'&&court.id!==exclude&&courtForMode(kind,court.id)).map(court=>({
@@ -1263,6 +1287,23 @@ function clearOpenQueueSheet(courtId){
     <div class="sheet-footer">${btn('Keep queue','close','autofocus','secondary')}<button type="submit" class="btn primary">Confirm</button></div>
   </form>`);
 }
+function clearTournamentEntrantsSheet(){
+  const tournament=s().tournament;
+  if(!canClearTournamentEntrants(tournament,s().matches))throw new Error('Only a tournament with no assigned courts or started matches can be cleared.');
+  const discardDraw=s().matches.some(match=>match.eventId===tournament.id);
+  const count=tournament.entrants.length;
+  const pending=tournament.pairingPlayerIds??[];
+  formSheet('Clear tournament entrants?','clear-entrants-form',`
+    <input type="hidden" name="eventId" value="${esc(tournament.id)}">
+    <input type="hidden" name="discardDraw" value="${discardDraw}">
+    ${tournament.entrants.map(entrant=>`<input type="hidden" name="entryId" value="${esc(entrant.id)}">`).join('')}
+    ${pending.map(id=>`<input type="hidden" name="pairingPlayerId" value="${esc(id)}">`).join('')}
+    ${count?`<p>Remove ${count} ${count===1?'entrant':'entrants'} from <strong>${esc(tournament.name)}</strong>?</p>`:`<p>Clear the Pairing Board player list for <strong>${esc(tournament.name)}</strong>?</p>`}
+    ${count&&pending.length?'<p>This also clears players waiting to be placed on the Pairing Board.</p>':''}
+    ${discardDraw?'<p>This also removes the unplayed bracket and reopens registration.</p>':''}
+    <p class="muted">Player profiles, court check-ins, and the Open Play queue stay in place.</p>`,
+    'Clear entrants',btn('Keep entrants','close','autofocus','secondary'));
+}
 function removeQueuePlayerSheet(id){
   const entry=s().open.find(row=>row.id===id);
   if(!entry||!['waiting','paused'].includes(entry.status)||entry.playerIds.length<2)throw new Error('Choose a waiting or paused pair.');
@@ -1493,7 +1534,7 @@ document.addEventListener('click',async event=>{
   const action=target.dataset.action,id=target.dataset.id;
   try {
     if(action==='close'){closeSheet();return;}
-    if(action==='demo'){location.href='club.html?play=1#open/queue';return;}
+    if(action==='demo'){location.href=LOCAL_PLAY_URL;return;}
     if(action==='live'){location.href='./?live=1';return;}
     if(action==='account'){location.href='./#history';return;}
     if(action==='save-history'){stageHistory(s());location.href='./#history';return;}
@@ -1528,6 +1569,15 @@ document.addEventListener('click',async event=>{
     if(action==='add-existing'){
       const form=target.form;
       const courtId=form.elements.courtId?.value || null;
+      const eventId=form.elements.pairingEventId?.value;
+      if(eventId){
+        target.disabled=true;
+        const before=store.version;
+        await doRun('stage-tournament-player',{eventId,playerId:form.elements.existing.value},'Player added to the list');
+        pairingBoard.keepDraftAfterAddingPlayer(eventId,before);
+        closeSheet();
+        return;
+      }
       if(mode==='tournament'&&!courtId){registerSheet();return;}
       const playerIds=[form.elements.existing.value,form.elements.existingPartner?.value].filter(Boolean);
       await doRun('join',{mode,playerIds,courtId},'Player checked in');
@@ -1543,6 +1593,7 @@ document.addEventListener('click',async event=>{
     if(action==='tournament-scoring'){tournamentScoringSheet();return;}
     if(action==='register'){registerSheet();return;}
     if(action==='generate-tournament'){await doRun(action,{},'Matches generated');go('tournament','bracket');return;}
+    if(action==='clear-entrants'){clearTournamentEntrantsSheet();return;}
     if(action==='remove-entrant'){await doRun(action,{id});return;}
     if(action==='call-next'||action==='call-first-court'){
       const scopeOnly=target.dataset.scopeOnly==='true';
@@ -1665,7 +1716,9 @@ document.addEventListener('submit',async event=>{
     if(form.id==='guest-form'){await store.guest('join',{name:data.name,skill:data.skill,partner:data.partner||''});return;}
     if(form.id==='add-player-form'){
       // One logical mutation keeps a new player and their check-in together.
-      await doRun('register-and-join',{name:data.name,skill:data.skill,partner:data.partner||'',mode:data.mode,courtId:data.courtId||null},'Player added');
+      const before=store.version;
+      await doRun('register-and-join',{name:data.name,skill:data.skill,partner:data.partner||'',mode:data.mode,courtId:data.courtId||null,eventId:data.pairingEventId},'Player added');
+      if(data.pairingEventId)pairingBoard.keepDraftAfterAddingPlayer(data.pairingEventId,before);
     }
     if(form.id==='join-form')await doRun('join',{mode:data.mode,playerIds:[data.first,data.second].filter(Boolean)},'Players checked in');
     if(form.id==='move-court-form')await doRun('queue-action',{mode:data.mode,id:data.id,action:'move-court',courtId:data.courtId||null},'Queue updated');
@@ -1686,7 +1739,9 @@ document.addEventListener('submit',async event=>{
         replacementId?'Replacement added to the court':'Player removed and court released');
     }
     if(form.id==='clear-open-queue-form'){
-      await doRun('clear-open-queue',{courtId:data.courtId||null,entryIds:fields.getAll('entryId')},'Waiting and paused entries cleared');
+      const courtId=data.courtId||null;
+      await doRun('clear-open-queue',{courtId,entryIds:fields.getAll('entryId')},'Waiting and paused entries cleared');
+      pairingBoard.discardDraft('open',courtId);
     }
     if(form.id==='remove-queue-player-form'){
       await doRun('queue-action',{mode:'open',id:data.entryId,action:'remove',playerIds:[data.playerId]},'Player removed from the queue');
@@ -1717,6 +1772,13 @@ document.addEventListener('submit',async event=>{
       go('tournament','entries');
     }
     if(form.id==='register-form')await doRun('register-entrant',{name:data.name,playerIds:[data.first,data.second].filter(Boolean)},'Entrant registered');
+    if(form.id==='clear-entrants-form'){
+      await doRun('clear-entrants',{eventId:data.eventId,entryIds:fields.getAll('entryId'),pairingPlayerIds:fields.getAll('pairingPlayerId'),discardDraw:data.discardDraw==='true'},'Tournament lineup cleared');
+      pairingBoard.discardDraft('tournament',data.eventId);
+      closeSheet();
+      main.querySelector('[data-action="register"]')?.focus({preventScroll:true});
+      return;
+    }
     if(form.id==='start-score-form'){
       await doRun('start-score',{matchId:data.matchId,courtId:data.courtId,serving:Number(data.serving),right:[Number(data.right0||0),Number(data.right1||0)]});
       if(store.role!=='scorer'){scoringId=data.matchId;renderScoring(data.matchId);}

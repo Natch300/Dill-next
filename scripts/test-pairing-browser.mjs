@@ -7,10 +7,15 @@ await mkdir('test-results',{recursive:true});
 const browser=await chromium.launch({headless:true,channel:'chromium'}),base=process.env.TEST_ORIGIN||'http://localhost:5173';
 const context=await browser.newContext({viewport:{width:1440,height:1000}});let seed=emptyOfflineState();
 for(const name of ['Ari','Bea','Cal','Dee','Eli','Fay','Gus','Han'])seed=dispatch(seed,'add-player',{name,skill:'Intermediate'});
+for(const {id} of seed.players.slice(0,4))seed=dispatch(seed,'join',{mode:'open',playerIds:[id]});
 await context.addInitScript(({key,state})=>{if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({state,version:1}));},{key:OFFLINE_KEY,state:seed});
 const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
 let failurePage=page;
 const read=()=>page.evaluate(key=>JSON.parse(localStorage.getItem(key)).state,OFFLINE_KEY);
+const setFixture=state=>page.evaluate(({key,state})=>{
+  const {version}=JSON.parse(localStorage.getItem(key));
+  localStorage.setItem(key,JSON.stringify({state,version:version+1}));
+},{key:OFFLINE_KEY,state});
 const rosterPlayer=name=>page.locator('.pair-player').filter({has:page.locator('strong',{hasText:new RegExp('^'+name+'$')})});
 async function drag(source,target){
   // Start the real mouse drag before scrolling: sticky rosters change position as the page scrolls.
@@ -43,10 +48,7 @@ try{
     const entryId=saved.open.find(entry=>entry.playerIds.includes(outgoingId)).id;
     const state=dispatch(saved,'substitute-player',{mode:'open',entryId,outgoingId,replacementId});
     // Same-tab writes do not emit a storage event here, so the visible store remains out of date.
-    await page.evaluate(({key,state})=>{
-      const {version}=JSON.parse(localStorage.getItem(key));
-      localStorage.setItem(key,JSON.stringify({state,version:version+1}));
-    },{key:OFFLINE_KEY,state});
+    await setFixture(state);
   }
   await rosterPlayer('Ari').click();
   await slots.nth(3).click();
@@ -67,9 +69,9 @@ try{
   await expect(slots.filter({hasText:'Eli'})).toHaveCount(0);
   console.log('PASS reload reads the latest saved lineup after keeping or discarding a draft');
 
-  await rosterPlayer('Gus').click();
+  await rosterPlayer('New arrival').click();
   await slots.nth(0).click();
-  await expect(slots.nth(0)).toContainText('Gus');
+  await expect(slots.nth(0)).toContainText('New arrival');
   const snapshot=await page.evaluate(key=>{
     const saved=localStorage.getItem(key);
     localStorage.removeItem(key);
@@ -80,14 +82,18 @@ try{
   const discard=discardSheet.getByRole('button',{name:'Discard draft',exact:true});
   await discard.click();
   await expect(discardSheet.getByRole('alert')).toHaveText('Club not found in this browser.');
-  await expect(slots.nth(0)).toContainText('Gus');
+  await expect(slots.nth(0)).toContainText('New arrival');
   await page.evaluate(({key,snapshot})=>localStorage.setItem(key,snapshot),{key:OFFLINE_KEY,snapshot});
   await discard.click();
-  await expect(slots.filter({hasText:'Gus'})).toHaveCount(0);
+  await expect(slots.nth(0)).not.toContainText('New arrival');
+  await expect(slots.filter({hasText:'New arrival'})).toHaveCount(1);
   await expect(page.locator('#toast')).toHaveText('Saved lineup reloaded');
   console.log('PASS failed reload retains the draft and allows retry');
 
-  await page.goto(base+'/club.html?offline=1#tournament/pairing');await page.locator('[data-action="new-event"]').first().click();await page.locator('#event-form [type="submit"]').click();await expect(page.locator('dialog')).not.toBeVisible();await page.goto(base+'/club.html?offline=1#tournament/pairing');
+  await page.goto(base+'/club.html?offline=1#tournament/pairing');await page.locator('[data-action="new-event"]').first().click();await page.locator('#event-form [type="submit"]').click();await expect(page.locator('dialog')).not.toBeVisible();
+  s=await read();
+  for(const {id} of seed.players)s=dispatch(s,'stage-tournament-player',{eventId:s.tournament.id,playerId:id});
+  await setFixture(s);await page.goto(base+'/club.html?offline=1#tournament/pairing');await page.reload();
   await page.getByRole('button',{name:'Add team',exact:true}).click();await page.getByRole('button',{name:'Add team',exact:true}).click();
   for(let i=0;i<8;i++){await rosterPlayer(seed.players[i].name).click();await page.locator('.pair-slot').nth(i).click();}
   await page.getByRole('button',{name:'Bracket preview',exact:true}).click();await expect(page.locator('.pair-bracket-round')).toHaveCount(2);await expect(page.locator('.pair-connectors path')).toHaveCount(2);
@@ -118,6 +124,9 @@ try{
     eventId:mobileState.tournament.id,
     rows:Array.from({length:4},(_,index)=>({playerIds:seed.players.slice(index*2,index*2+2).map(player=>player.id)}))
   });
+  for(const {id} of mobileState.players.slice(seed.players.length)){
+    mobileState=dispatch(mobileState,'stage-tournament-player',{eventId:mobileState.tournament.id,playerId:id});
+  }
   await mobile.addInitScript(({key,state})=>{
     if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({state,version:1}));
   },{key:OFFLINE_KEY,state:mobileState});
@@ -216,9 +225,9 @@ try{
   await tablet.addInitScript(({key,state})=>localStorage.setItem(key,JSON.stringify({state,version:1})),{key:OFFLINE_KEY,state:seed});
   const tabletPage=await tablet.newPage();failurePage=tabletPage;
   await tabletPage.goto(base+'/club.html?offline=1#open/pairing');
-  const grip=tabletPage.locator('.pair-player .pair-grip').first(),slot=tabletPage.locator('.pair-slot').first();await grip.scrollIntoViewIfNeeded();const a=await grip.boundingBox(),cdp=await tablet.newCDPSession(tabletPage);
+  const grip=tabletPage.locator('.pair-player .pair-grip').nth(1),slot=tabletPage.locator('.pair-slot').nth(1);await grip.scrollIntoViewIfNeeded();const a=await grip.boundingBox(),cdp=await tablet.newCDPSession(tabletPage);
   const touch=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y,id:1,radiusX:2,radiusY:2}]});
   await touch('touchStart',a.x+a.width/2,a.y+a.height/2);await expect(tabletPage.locator('.pair-drag-ghost')).toBeVisible();
   await slot.scrollIntoViewIfNeeded();const b=await slot.boundingBox();await touch('touchMove',b.x+b.width/2,b.y+b.height/2);await touch('touchEnd');
-  await expect(slot).toContainText('Ari');await expect(tabletPage.locator('.pair-drag-ghost')).toHaveCount(0);await tablet.close();console.log('PASS wide tablet touch grip drag and drop');
+  await expect(slot).toContainText('Bea');await expect(tabletPage.locator('.pair-drag-ghost')).toHaveCount(0);await tablet.close();console.log('PASS wide tablet touch grip drag and drop');
 }catch(error){await failurePage.screenshot({path:'test-results/pairing-failure.png',fullPage:true});console.error(error);process.exitCode=1;}finally{await browser.close();}

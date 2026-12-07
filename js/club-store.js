@@ -1,5 +1,5 @@
 import {config} from '../config.js';
-import {isLiveMode} from './runtime-mode.js';
+import {isLiveMode,isLocalhost} from './runtime-mode.js';
 import {OFFLINE_KEY,LEGACY_KEY,emptyOfflineState,migrateOfflineState} from './offline-state.js';
 import {emptyState,dispatch,modes,retireLegacyModes,normalizeTournamentStatus,openPlayUsesCourt,tournamentUsesCourt} from './engine.js';
 import {courtCheckIn} from './court-queues.js';
@@ -24,7 +24,26 @@ function verifyCourtScope(state,scope,sessionId){
 }
 
 export class ClubStore extends EventTarget{
-  constructor(){super();const p=new URLSearchParams(location.search);this.staffToken=p.get('score');this.live=p.has('score')||p.has('session')||(p.has('invite')&&p.get('live')==='1')||(p.has('club')&&isLiveMode(p));this.token=p.get('invite');this.clubId=p.get('session')||p.get('club')||config.clubId;this.platformClub=p.has('club');this.storageKey=this.platformClub?clubStorageKey(this.clubId):OFFLINE_KEY;this.role=p.has('score')?'scorer':'visitor';this.state=emptyState();this.version=0;this.status='Loading';this.pending=false;this.userId=null;this.courtScope=null;this.staffBoard=null;this.staffError='';}
+  constructor(){
+    super();
+    const p=new URLSearchParams(location.search);
+    this.staffToken=p.get('score');
+    this.live=p.has('score')||p.has('session')||(p.has('invite')&&p.get('live')==='1')||(p.has('club')&&isLiveMode(p));
+    this.token=p.get('invite');
+    this.clubId=p.get('session')||p.get('club')||config.clubId;
+    this.platformClub=p.has('club');
+    this.preferLocal=p.has('offline')||isLocalhost(location.hostname)||!navigator.onLine;
+    this.storageKey=this.platformClub?clubStorageKey(this.clubId):OFFLINE_KEY;
+    this.role=p.has('score')?'scorer':'visitor';
+    this.state=emptyState();
+    this.version=0;
+    this.status='Loading';
+    this.pending=false;
+    this.userId=null;
+    this.courtScope=null;
+    this.staffBoard=null;
+    this.staffError='';
+  }
   notify(){this.dispatchEvent(new Event('change'));}
   async rpc(name,args){const{data,error}=await this.client.rpc(name,args);if(error)throw new Error(error.message);return data;}
   localAccess(){
@@ -75,7 +94,7 @@ export class ClubStore extends EventTarget{
       const state=normalizeTournamentStatus(retireLegacyModes(saved.state));
       if(this.courtScope)verifyCourtScope(state,this.courtScope,this.inviteSessionId);
       this.state=state;
-      const shared=!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+this.state.session.id);
+      const shared=!this.preferLocal&&this.sharedSessionUrl(state);
       if(shared){location.replace(shared);return;}
       if(this.state.session.title==='Offline Open Play')this.state.session.title='Open Play';
       this.version=saved.version;this.status='Saved in this browser';this.notify();return;
@@ -90,7 +109,24 @@ export class ClubStore extends EventTarget{
     }
     this.status='Live · connected';this.notify();
   }
-  async localWrite(transform){const save=()=>{const saved=JSON.parse(localStorage.getItem(this.storageKey));if(!this.platformClub&&!this.token&&localStorage.getItem('dill-next-shared-'+saved.state.session.id))throw new Error('This session now uses phone check-in. Reopen Open Play to continue.');const next=transform(saved);localStorage.setItem(this.storageKey,JSON.stringify(next));this.state=next.state;this.version=next.version;};if(navigator.locks)await navigator.locks.request(this.storageKey,save);else save();this.notify();}
+  sharedSessionUrl(state){
+    return this.platformClub||this.token ? null : localStorage.getItem('dill-next-shared-'+state.session.id);
+  }
+  async localWrite(transform){
+    const save=()=>{
+      const saved=JSON.parse(localStorage.getItem(this.storageKey));
+      const shared=this.sharedSessionUrl(saved.state);
+      if(shared&&!this.preferLocal)throw new Error('This session now uses phone check-in. Reopen Open Play to continue.');
+      const next=transform(saved);
+      // Give edited local data its own ID so sharing it later won't reopen the old online copy.
+      if(shared&&next.state.session.id===saved.state.session.id)next.state.session.id=crypto.randomUUID();
+      localStorage.setItem(this.storageKey,JSON.stringify(next));
+      this.state=next.state;
+      this.version=next.version;
+    };
+    if(navigator.locks)await navigator.locks.request(this.storageKey,save);else save();
+    this.notify();
+  }
   async initStaffScoring(){
     if(!this.staffToken){this.staffUnavailable();return;}
     const {createClient}=await import('../vendor/supabase.js');
@@ -331,7 +367,9 @@ export class ClubStore extends EventTarget{
     const expected=this.version;
     const save=()=>{const previous=JSON.parse(localStorage.getItem(OFFLINE_KEY)||'null');if(!this.live&&previous?.version!==expected)throw new Error('The session changed. Review it before starting a new one.');localStorage.setItem(OFFLINE_KEY,JSON.stringify({state,version:(previous?.version||0)+1}));};
     if(navigator.locks)await navigator.locks.request(OFFLINE_KEY,save);else save();
-    localStorage.removeItem('dill-next-active-play');
+    if(this.live&&localStorage.getItem('dill-next-active-play')===`club.html?session=${this.clubId}&live=1#open/queue`){
+      localStorage.removeItem('dill-next-active-play');
+    }
     location.href='club.html?play=1#open/queue';
   }
   async resetOffline(){if(this.live||this.platformClub)throw new Error('Start a new session from the organizer controls.');await this.localWrite(saved=>({state:emptyOfflineState(),version:saved.version+1}));}

@@ -1,7 +1,10 @@
 import {escapeHTML as esc,icon,initials} from './components.js';
 import {busyPlayers} from './engine.js';
+import {entryPlayers,queueEntries} from './court-queues.js';
 import {formats,hasPlayoffs,tournamentStage} from './tournament.js';
 import {newPairingRow,placePlayer,swapTeams,previewPairingBracket} from './pairing-model.js';
+
+const draftKey=(kind,id)=>`${kind}:${id??'unassigned'}`;
 
 export class PairingBoard{
   constructor({store,render,notify,confirmReload}){
@@ -109,15 +112,35 @@ export class PairingBoard{
   endDrag(){cancelAnimationFrame(this.dragFrame);this.drag=null;this.touch=null;this.ghost?.remove();this.ghost=null;document.querySelectorAll('.drop-over').forEach(el=>el.classList.remove('drop-over'));}
   allowedPlayers(){
     const s=this.store.state;
-    if(this.kind==='tournament')return s.players;
-    const blocked=busyPlayers(s);s.open.filter(e=>e.status!=='waiting').forEach(e=>e.playerIds.forEach(id=>blocked.add(id)));
-    s.open.filter(e=>(e.courtId??null)!==this.courtId).forEach(e=>e.playerIds.forEach(id=>blocked.add(id)));
-    return s.players.filter(p=>!blocked.has(p.id));
+    if(this.kind==='tournament'){
+      const t=s.tournament;
+      const ids=new Set([...(t?.pairingPlayerIds??[]),...(t?.entrants??[]).flatMap(entryPlayers)]);
+      return s.players.filter(player=>ids.has(player.id));
+    }
+    const waiting=new Set(queueEntries(s,'open',this.courtId).filter(entry=>entry.status==='waiting').flatMap(entryPlayers));
+    const busy=busyPlayers(s);
+    return s.players.filter(player=>waiting.has(player.id)&&!busy.has(player.id));
+  }
+  discardDraft(kind,id){
+    const key=draftKey(kind,id);
+    this.drafts.delete(key);
+    if(this.key===key){
+      this.selected=null;
+      this.mobileTarget=null;
+      this.mobileResult='';
+    }
+  }
+  keepDraftAfterAddingPlayer(eventId,before){
+    const key=draftKey('tournament',eventId);
+    const draft=this.drafts.get(key);
+    if(!draft?.dirty||draft.version!==before||this.store.version!==before+1)return;
+    draft.version=this.store.version;
+    if(this.key===key)this.refresh();
   }
   prepare(kind,courtId){
     this.kind=kind;const s=this.store.state,t=s.tournament;
     this.courtId=kind==='open'?courtId:null;
-    const key=kind==='tournament'?`${kind}:${t?.id}`:`${kind}:${this.courtId??'unassigned'}`;
+    const key=draftKey(kind,kind==='tournament'?t?.id:this.courtId);
     if(this.key!==key){
       this.selected=null;this.view='table';this.search='';this.unplacedOnly=false;
       this.mobilePage='players';this.rosterScroll=0;this.bracketScroll=0;this.mobileResult='';this.mobileTarget=null;
@@ -126,7 +149,7 @@ export class PairingBoard{
     let draft=this.drafts.get(key);
     if(!draft||(!draft.dirty&&draft.version!==this.store.version)){
       const allowed=new Set(this.allowedPlayers().map(p=>p.id));
-      const entries=kind==='tournament'?(t?.entrants||[]):s.open.filter(e=>(e.courtId??null)===this.courtId&&e.status==='waiting'&&e.playerIds.every(id=>allowed.has(id))).sort((a,b)=>a.arrived-b.arrived);
+      const entries=kind==='tournament'?(t?.entrants||[]):queueEntries(s,'open',this.courtId).filter(e=>e.status==='waiting'&&e.playerIds.every(id=>allowed.has(id))).sort((a,b)=>a.arrived-b.arrived);
       const rows=entries.map(e=>({id:e.id,name:e.name===e.playerIds.map(id=>s.players.find(p=>p.id===id)?.name).join(' & ')?'':e.name,playerIds:[...e.playerIds,...Array(Math.max(0,this.size-e.playerIds.length)).fill(null)]}));
       while(rows.length<2)rows.push(newPairingRow(this.size));
       draft={version:this.store.version,rows,dirty:false};this.drafts.set(key,draft);
@@ -244,7 +267,7 @@ export class PairingBoard{
       <p class="pair-mobile-help">Tap a player, then tap their slot.</p>
       <div class="pair-player-list">
         ${players.map(player=>this.rosterPlayerHTML(player,used.has(player.id),disabled)).join('')}
-        <p class="pair-roster-empty" data-pair-empty>No available players. Add a player to build your lineup.</p>
+        <p class="pair-roster-empty" data-pair-empty></p>
       </div>
       <div class="pair-roster-foot"><strong>${icon('check')} ${used.size} placed</strong><span>${Math.max(0,players.length-used.size)} unplaced</span></div>
     </aside>`;
@@ -365,7 +388,9 @@ export class PairingBoard{
     count.textContent=search||this.unplacedOnly?`${visible} of ${players.length} shown`:`${players.length} available`;
     const empty=list.querySelector('[data-pair-empty]');
     empty.hidden=visible>0;
-    empty.textContent=players.length?'No players match these filters.':'No available players. Add a player to build your lineup.';
+    empty.textContent=players.length?'No players match these filters.':this.kind==='tournament'
+      ?'No players in this lineup. Add a player or choose a saved player.'
+      :'No waiting players in this queue. Add a player or check in a saved player.';
   }
   captureScroll(){
     if(!document.querySelector('.pairing-workspace'))return null;
