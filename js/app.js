@@ -639,12 +639,30 @@ function tournamentPodiumView(tournament,podium,display=false){
     </ol>`:''}
   </section>`;
 }
+function saveTournamentButton(tournament){
+  return btn(icon('file')+' Save tournament to my history','save-tournament-history',`data-id="${esc(tournament.id)}"`,'secondary');
+}
+function previousTournamentsView(){
+  if(!s().events.length)return '';
+  return `<section class="panel previous-tournaments">
+    <h3>Previous tournaments in this session</h3>
+    <ul>
+      ${[...s().events].reverse().map(event=>`<li>
+        <div><strong>${esc(event.name)}</strong><small>${esc(event.division)} · ${esc(formats[event.format])}</small></div>
+        ${btn('Save to my history','save-tournament-history',`data-id="${esc(event.id)}" aria-label="Save ${esc(event.name)} to my history"`,'secondary small')}
+      </li>`).join('')}
+    </ul>
+  </section>`;
+}
 function tournamentWinnersView(tournament){
   const podium=tournamentPodium(tournament,s().matches);
-  if(podium.length)return `<div class="tournament-winners"><h2>Winners</h2>${tournamentPodiumView(tournament,podium)}</div>`;
   const detail=tournament?.status==='registration'?'Generate the matches to begin the tournament.':tournament?'The podium appears when all required results are saved.':'Create a tournament to get started.';
   const action=tournament?'<a class="btn secondary" href="#tournament/matches">View matches</a>':btn('Create tournament','new-event','','primary');
-  return `<section class="panel tournament-winners"><h2>Winners</h2>${empty('Results pending',detail,action)}</section>`;
+  return `<div class="tournament-winners">
+    <div class="section-title"><h2>Winners</h2>${tournament?saveTournamentButton(tournament):''}</div>
+    ${podium.length?tournamentPodiumView(tournament,podium):`<section class="panel">${empty('Results pending',detail,action)}</section>`}
+    ${previousTournamentsView()}
+  </div>`;
 }
 function tournamentView() {
   if(tab==='winners')return tournamentWinnersView(s().tournament);
@@ -661,7 +679,7 @@ function tournamentView() {
   const courtNames=s().courts.filter(court=>t.courtIds?.includes(court.id)).map(court=>court.name).join(', ');
   const courtSummary=courtNames?(t.status==='completed'?'Court reservations released':`Reserved courts · ${courtNames}`):'All courts shared with Open Play';
   const targets=`${tournamentTarget(t,'early')} early / ${tournamentTarget(t,'semifinal')} semifinal / ${tournamentTarget(t,'final')} final${t.playForThird?` / ${tournamentTarget(t,'thirdPlace')} third place`:''}`;
-  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${targets}, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
+  const eventSummary=`<div class="event-summary"><div><h2>${esc(t.name)}</h2><p>${esc(t.division)} · ${esc(formats[t.format])} · To ${targets}, win by ${t.margin}</p><p>${esc(courtSummary)}</p>${t.start?`<p>${icon('calendar')}${formatDate(t.start)}${t.end?' – '+formatDate(t.end):''} · Asia/Manila</p>`:''}</div>${saveTournamentButton(t)}${btn('Scoring settings','tournament-scoring','','secondary')}${t.status==='registration'?btn('Generate matches','generate-tournament','','primary'):badge(t.status==='completed'?'Completed':'In progress')}</div>`;
   const winnersLink=t.status==='completed'?'<a class="btn secondary tournament-winners-link" href="#tournament/winners">View winners</a>':'';
   const meta=eventSummary+playoffNotice+winnersLink;
   if(tab==='entries')return `<section class="panel">${meta}<div class="section-title"><h3>Entrants <span class="count">${t.entrants.length}/24</span></h3>${t.status==='registration'?btn(icon('plus')+' Register entrant','register','','secondary'):''}</div>${t.entrants.map((e,i)=>`<div class="queue-row"><span class="queue-position">${i+1}</span><div class="queue-person"><strong>${esc(e.name)}</strong><small>${e.playerIds.map(id=>esc(player(s(),id)?.name)).join(' & ')}</small></div>${e.pool?badge('Pool '+e.pool):''}${btn('Substitute player','substitute',`data-mode="tournament" data-id="${e.id}"`,'secondary')}${t.status==='registration'?btn(icon('close'),'remove-entrant',`data-id="${e.id}" aria-label="Remove ${esc(e.name)}"`,'icon-btn quiet'):''}</div>`).join('')||empty('Who’s in?','Register singles or doubles entrants. Each player can appear once.',btn('Register entrant','register','','primary'))}</section>`;
@@ -1479,6 +1497,12 @@ document.addEventListener('click',async event=>{
     if(action==='live'){location.href='./?live=1';return;}
     if(action==='account'){location.href='./#history';return;}
     if(action==='save-history'){stageHistory(s());location.href='./#history';return;}
+    if(action==='save-tournament-history'){
+      if(!organizer())return;
+      stageHistory(s(),'tournament',id);
+      location.href='./#history';
+      return;
+    }
     if(action==='enable-sharing'){
       target.disabled=true;
       await store.enableSharing(target.dataset.scoreMatch?{scoreMatchId:target.dataset.scoreMatch}:target.dataset.court?{courtId:target.dataset.court,mode:target.dataset.mode}:undefined);

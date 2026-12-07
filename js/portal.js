@@ -1,6 +1,7 @@
 ﻿import {escapeHTML as escape, icon, field, setupComponents, brandMark} from './components.js';
 import {EventHistory, HISTORY_DRAFT} from './event-history.js';
 import {smoothLandingScroll, startLandingMotion, stopLandingMotion} from './landing-motion.js';
+import {formats, tournamentPodium, tournamentStage, tournamentStatus} from './tournament.js';
 
 const main = document.querySelector('#main');
 const header = document.querySelector('#portal-header');
@@ -253,7 +254,11 @@ function pending() {
 
 const dateLabel = value => new Date(value).toLocaleString('en-PH', {timeZone: 'Asia/Manila'});
 const archiveSummary = (players, games) => `
-  <div class="archive-metrics"><span>${icon('people')} ${escape(players)} players</span><span>${icon('trophy')} ${escape(games)} completed games</span></div>`;
+  <div class="archive-metrics"><span>${icon('people')} ${escape(players)} ${players === 1 ? 'player' : 'players'}</span><span>${icon('trophy')} ${escape(games)} completed ${games === 1 ? 'game' : 'games'}</span></div>`;
+const archiveKind = kind => kind === 'tournament'
+  ? `<span class="archive-kind">${icon('trophy')} Tournament</span>`
+  : `<span class="archive-kind">${icon('court')} Open Play</span>`;
+const archiveStatus = {registration: 'Registration', draft: 'Registration', active: 'In progress', completed: 'Completed'};
 
 function historyView(entries) {
   const draft = pending();
@@ -266,7 +271,7 @@ function historyView(entries) {
       ${notice ? `<p class="callout" role="status">${escape(notice)}</p>` : ''}
       ${draft ? `
         <section class="panel archive-draft">
-          <div class="archive-draft-copy"><p class="feature-label">${icon('file')} Session snapshot</p><h2>Ready to save: ${escape(draft.title)}</h2>
+          <div class="archive-draft-copy">${archiveKind(draft.kind)}<h2>Ready to save: ${escape(draft.title)}</h2>
             ${archiveSummary(draft.snapshot.players.length, draft.snapshot.matches.filter(match => match.status === 'final').length)}
             <p>Saving this event again replaces its previous snapshot.</p>
           </div>
@@ -281,11 +286,11 @@ function historyView(entries) {
           <div class="archive-section-heading"><h2>Saved events <span class="count">${entries.length}</span></h2><button class="btn secondary" data-action="logout">Sign out</button></div>
           <div class="event-cards">${entries.length ? entries.map(row => `
             <article class="panel archive-event">
-              <span class="archive-icon">${icon('calendar')}</span><h3>${escape(row.title)}</h3>
-              ${archiveSummary(row.summary.players, row.summary.games)}
+              ${archiveKind(row.summary?.kind)}<h3>${escape(row.title)}</h3>
+              ${archiveSummary(row.summary?.players ?? 0, row.summary?.games ?? 0)}
               <small>Saved ${escape(dateLabel(row.saved_at))}</small>
               <a class="btn secondary" href="#event/${escape(row.event_id)}">View event</a>
-            </article>`).join('') : '<div class="panel archive-empty"><h3>No saved events yet</h3><p>From Open Play, choose Save event to my history in Results or Session settings.</p></div>'}</div>
+            </article>`).join('') : '<div class="panel archive-empty"><h3>No saved events yet</h3><p>Save an Open Play session from Results or Session settings, or save a tournament from its event page.</p></div>'}</div>
         </section>` : `
         <section class="panel archive-login">
           <div><span class="archive-icon">${icon('user')}</span><h2>Keep your history across devices</h2><p>A history account is optional. You can run a session before signing in.</p></div>
@@ -294,14 +299,66 @@ function historyView(entries) {
     </div>`;
 }
 
+function archiveResult(match, description, fallback = ['Side A', 'Side B']) {
+  const points = match.result ?? match.scoring?.points;
+  const status = {bye: 'Bye', void: 'Not needed', ready: 'Ready', assigned: 'On court', playing: 'In progress', waiting: 'Pending'};
+  return `<article class="result-row">
+    <div><strong>${escape(match.sides[0]?.name || fallback[0])}</strong> vs <strong>${escape(match.sides[1]?.name || fallback[1])}</strong>
+      <small>${escape(description)}${match.finished ? ' &middot; ' + escape(dateLabel(match.finished)) : ''}</small>
+    </div>
+    <span class="result-score">${points ? escape(points.join(' - ')) : status[match.status] || 'Unscored'}</span>
+  </article>`;
+}
+
+function archivedTournamentMatches(tournament, matches) {
+  const groups = new Map();
+  const sectionNames = {Winners: 'Winners bracket', Lower: 'Lower bracket'};
+  for (const match of matches) {
+    const section = match.section || 'Bracket';
+    if (!groups.has(section)) groups.set(section, new Map());
+    const rounds = groups.get(section);
+    if (!rounds.has(match.round)) rounds.set(match.round, []);
+    rounds.get(match.round).push(match);
+  }
+  return Array.from(groups, ([section, rounds]) => `
+    <section class="archive-stage"><h3>${escape(sectionNames[section] || section)}</h3>
+      ${Array.from(rounds.entries()).sort(([a], [b]) => a - b).map(([round, games]) => {
+        const match = games.find(game => !game.thirdPlace) || games[0];
+        let heading = `Round ${round}`;
+        if (section === 'Finals') heading = match.resetOf ? 'Reset final' : 'Grand final';
+        else if (section !== 'Pool play' && tournament.format !== 'double') {
+          heading = {semifinal: 'Semifinals', final: 'Final'}[tournamentStage(tournament, match, matches)] || heading;
+        }
+        return `<div class="archive-round"><h4>${escape(heading)}</h4><div class="results-list">${games.map(game =>
+          archiveResult(game, [game.pool ? 'Pool ' + game.pool : '', game.label].filter(Boolean).join(' · '),
+            game.status === 'bye' ? ['Bye', 'Bye'] : ['To be decided', 'To be decided'])
+        ).join('')}</div></div>`;
+      }).join('')}
+    </section>`).join('');
+}
+
+function archivedWinners(tournament, matches) {
+  const podium = tournamentPodium(tournament, matches);
+  const placements = {1: 'Champion', 2: 'Runner-up', 3: 'Third place'};
+  return `<section class="panel archive-winners"><h2>Winners</h2>${podium.length ? `
+    <ol class="archive-podium">${podium.map(entry => `
+      <li><span class="archive-placement">${placements[entry.place]}</span><strong>${escape(entry.name)}</strong></li>`).join('')}</ol>`
+    : '<p>No winners were recorded when this snapshot was saved.</p>'}</section>`;
+}
+
 function eventView(detail) {
   const snapshot = detail.snapshot, games = snapshot.matches.filter(match => match.status === 'final');
+  const tournament = detail.summary?.kind === 'tournament' ? snapshot.tournament : null;
+  const metadata = tournament && [formats[tournament.format], tournament.division, archiveStatus[tournamentStatus(tournament, snapshot.matches)]].filter(Boolean).join(' · ');
   return `
     <div class="portal-frame archive-layout">
-      <section class="archive-title"><div><span class="archive-icon">${icon('trophy')}</span><h1>${escape(detail.title)}</h1>${archiveSummary(snapshot.players.length, games.length)}</div><a class="btn secondary" href="#history">All events</a></section>
+      <section class="archive-title"><div>${archiveKind(detail.summary?.kind)}<h1>${escape(detail.title)}</h1>
+        ${metadata ? `<p class="archive-event-meta">${escape(metadata)}</p>` : ''}
+        ${archiveSummary(snapshot.players.length, games.length)}</div><a class="btn secondary" href="#history">All events</a></section>
+      ${tournament ? archivedWinners(tournament, snapshot.matches) : ''}
       <div class="archive-report">
-        <section class="panel"><h2>Game results</h2><div class="results-list">${games.map(match => `
-          <article class="result-row"><div><strong>${escape(match.sides[0]?.name || 'Side A')}</strong> vs <strong>${escape(match.sides[1]?.name || 'Side B')}</strong><small>${escape(match.label || match.mode)}${match.finished ? ' &middot; ' + escape(dateLabel(match.finished)) : ''}</small></div><span class="result-score">${match.result ? escape(match.result.join(' - ')) : 'Unscored'}</span></article>`).join('') || '<p>No completed games in this snapshot.</p>'}</div></section>
+        ${tournament ? `<section class="panel"><h2>Tournament matches</h2>${archivedTournamentMatches(tournament, snapshot.matches) || '<p>No matches had been created when this snapshot was saved.</p>'}</section>`
+          : `<section class="panel"><h2>Game results</h2><div class="results-list">${games.map(match => archiveResult(match, match.label || match.mode)).join('') || '<p>No completed games in this snapshot.</p>'}</div></section>`}
         <section class="panel"><h2>Players</h2><div class="history-players">${snapshot.players.map(player => `<span>${escape(player.name)} <small>${escape(player.skill)}</small></span>`).join('')}</div></section>
       </div>
     </div>`;
@@ -376,7 +433,7 @@ document.addEventListener('submit', async event => {
       location.hash = 'history';
     } else {
       const draft = pending();
-      if (!draft) throw new Error('Return to Open Play and choose the event to save.');
+      if (!draft) throw new Error('Return to your session and choose the event to save.');
       await historyStore.save({...draft, title: data.title});
       localStorage.removeItem(HISTORY_DRAFT);
       notice = 'Event saved to your history.';
@@ -395,7 +452,7 @@ document.addEventListener('click', async event => {
   button.disabled = true;
   try {
     await historyStore.signOut();
-    notice = 'Signed out. Your Open Play session is unchanged.';
+    notice = 'Signed out. Your current session is still on this device.';
     await render();
   } catch (error) {
     showError(error, button.closest('.archive-events') || main);

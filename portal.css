@@ -548,6 +548,9 @@
 .archive-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 16px; padding: clamp(20px, 4vw, 44px); border-radius: 18px; background: linear-gradient(145deg, #101622, #233650); color: #f6f8ef; }
 .archive-title h1 { margin: 10px 0 8px; }
 .archive-icon { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 10px; color: #141d2b; background: var(--brand-lime); }
+.archive-kind { display: inline-flex; align-items: center; justify-self: start; gap: 6px; max-width: 100%; padding: 5px 9px; border: 1px solid #dbe3ce; border-radius: 7px; background: #ecf3dd; color: #2d401a; font-size: .78rem; font-weight: 750; line-height: 1.1; }
+.archive-kind .icon { width: 15px; height: 15px; flex: none; }
+.archive-title .archive-event-meta { max-width: none; margin-bottom: 11px; overflow-wrap: anywhere; }
 .archive-title .archive-metrics { color: #eff4fc; }
 .archive-metrics { display: flex; flex-wrap: wrap; gap: 7px 13px; font-size: .86rem; font-weight: 650; }
 .archive-metrics span { display: inline-flex; align-items: center; gap: 6px; }
@@ -564,6 +567,17 @@
 .archive-event h3 { overflow-wrap: anywhere; }
 .archive-report { grid-template-columns: minmax(0,1.5fr) minmax(0,1fr); }
 .archive-report h2 { margin-bottom: 10px; }
+.archive-winners p { color: var(--muted); }
+.archive-podium { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 8px; list-style: none; padding: 0; }
+.archive-podium li { display: grid; align-content: start; gap: 5px; padding: 12px; border: 1px solid var(--site-rule); border-radius: 10px; background: var(--site-paper); overflow-wrap: anywhere; }
+.archive-podium li:first-child { color: #141d2b; background: var(--brand-lime); border-color: transparent; }
+.archive-podium strong { font: 800 clamp(1.2rem, 2vw, 1.85rem)/1.08 var(--display); }
+.archive-placement { font-size: .76rem; font-weight: 750; }
+.archive-stage + .archive-stage { border-top: 1px solid var(--site-rule); margin-top: 16px; padding-top: 16px; }
+.archive-stage h3 { font-size: 1.07rem; }
+.archive-round { margin-top: 9px; }
+.archive-round h4 { color: var(--muted); font-size: .83rem; }
+.archive-round .result-row > div, .archive-report .history-players > span { overflow-wrap: anywhere; }
 
 @media (max-width: 970px) {
   .public-hero { min-height: 530px; }

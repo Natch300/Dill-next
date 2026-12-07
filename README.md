@@ -71,6 +71,8 @@ On a free Open Play court, choose **Pair vs. pair**, select four players or add 
 
 Open **Tournament → Winners** after saving all required results. Elimination events show the champion, runner-up, and the winner of the third-place match when played. Round-robin events use the top three places from the final standings. **Court Display** automatically puts the podium above the live court board.
 
+Choose **Save tournament to my history** from Winners or the tournament summary. Sign in to your history account to save the tournament separately from Open Play. Reopen it in **My history** to view entrants, match results, and winners. If you replace a tournament within the same session, you can still save it from **Previous tournaments in this session** on the Winners tab.
+
 ### Reserving tournament courts
 
 Choose **Reserve selected courts** when creating a tournament, or edit the selection under **Tournament → Courts → Tournament courts**. The selected courts handle tournament matches and check-ins. Other courts stay available for Open Play. **Share all courts** uses the common court list. Finish active games and move or remove affected check-ins before reassigning a busy court. Completing the event frees its reserved courts for Open Play. In shared sessions, migration 009 enforces reservations and expires incompatible court QR codes.

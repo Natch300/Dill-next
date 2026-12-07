@@ -1,13 +1,25 @@
 .tournament-winners,
 .tournament-podium { min-width: 0; }
 
-.tournament-winners > h2 {
-  margin-bottom: 12px;
+.tournament-winners > .section-title h2 {
   font-family: var(--display);
   font-size: clamp(1.7rem, 4vw, 2.45rem);
 }
 
 .tournament-winners-link { margin-bottom: 14px; }
+
+.previous-tournaments { margin-top: 20px; }
+.previous-tournaments ul { margin: 12px 0 0; padding: 0; list-style: none; }
+.previous-tournaments li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+.previous-tournaments small { display: block; color: var(--muted); }
 
 .tournament-podium {
   --podium-line: #9ddb8c44;
