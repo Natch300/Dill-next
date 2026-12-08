@@ -1,5 +1,9 @@
 export const COURT_CAPACITY = 16;
 
+export function courtCapacity(state) {
+  return state.courts.length === 1 ? null : COURT_CAPACITY;
+}
+
 export function queueEntries(state, mode, courtId) {
   const entries = mode === 'tournament'
     ? (state.courtCheckIns || []).filter(entry => entry.mode === mode && entry.eventId === state.tournament?.id)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, queueEntries } from '../js/court-queues.js';
+import { COURT_CAPACITY, courtCapacity, courtCheckIn, courtPlayerIds, queueEntries } from '../js/court-queues.js';
 import { availablePairMatchPlayers, clearableOpenEntries, dispatch, eligible, emptyState, nextCourtGroup, nextGroup, openCourtTarget, openPlayRules, openPlayUsesCourt, openReplacementPlayers, retireLegacyModes, tournamentUsesCourt } from '../js/engine.js';
 
 function roster(count) {
@@ -74,6 +74,40 @@ test('sixteen is a distinct player limit per court and mode, including paused an
   assert.equal(courtPlayerIds(state, 'open', first).size, 13);
 });
 
+test('a single physical court accepts more than sixteen players and safely restores the limit when expanded', () => {
+  let state = dispatch(roster(22), 'settings', { courts: 1 });
+  const courtId = state.courts[0].id;
+  const ids = state.players.map(player => player.id);
+  state = dispatch(state, 'new-tournament', { division: 'Open singles' });
+  for (const id of ids.slice(0, 17)) {
+    state = checkIn(state, 'open', courtId, [id]);
+    state = checkIn(state, 'tournament', courtId, [id]);
+  }
+  assert.equal(courtCapacity(state), null);
+  assert.equal(courtPlayerIds(state, 'open', courtId).size, 17);
+  assert.equal(courtPlayerIds(state, 'tournament', courtId).size, 17);
+
+  state = dispatch(state, 'book-pair-match', { courtId, sides: [ids.slice(17, 19), ids.slice(19, 21)] });
+  const game = state.matches.at(-1);
+  assert(openReplacementPlayers(state, game.id, ids[17]).some(player => player.id === ids[21]));
+  state = dispatch(state, 'open-player-left', { matchId: game.id, playerId: ids[17], replacementId: ids[21] });
+  assert.equal(courtPlayerIds(state, 'open', courtId).size, 21);
+  const before = structuredClone(state);
+  assert.throws(() => dispatch(state, 'settings', { courts: 2 }), /Court 1 has 21 Open Play players.*16 before adding courts/);
+  assert.deepEqual(state, before);
+
+  state = dispatch(state, 'save-result', { matchId: game.id, result: [11, 0] });
+  state = dispatch(state, 'queue-action', { mode: 'open', id: state.open.at(-1).id, action: 'remove' });
+  assert.throws(() => dispatch(state, 'settings', { courts: 2 }), /Court 1 has 17 Tournament players.*16 before adding courts/);
+  state = dispatch(state, 'queue-action', { mode: 'tournament', id: state.courtCheckIns.at(-1).id, action: 'remove' });
+  state = dispatch(state, 'settings', { courts: 2 });
+  state = dispatch(state, 'court-status', { id: state.courts[1].id, status: 'closed' });
+  assert.equal(courtCapacity(state), 16);
+  assert.throws(() => checkIn(state, 'open', courtId, [ids[16]]), /maximum 16 players/);
+  assert.throws(() => checkIn(state, 'tournament', courtId, [ids[16]]), /maximum 16 players/);
+  assert.equal(state.matches.at(-1).status, 'final');
+});
+
 test('Open Play calls and visual pairing never mix court queues, with shared queue fallback only on an empty court', () => {
   let state = roster(11);
   const [first, second, third] = state.courts.map(court => court.id);
@@ -102,6 +136,50 @@ test('Open Play calls and visual pairing never mix court queues, with shared que
   state = dispatch(state, 'queue-action', { mode: 'open', id: pair.id, action: 'remove', playerIds: [ids[8]] });
   assert.equal(courtCheckIn(state, 'open', first, ids[8]), undefined);
   assert.deepEqual(courtCheckIn(state, 'open', first, ids[0]).playerIds, [ids[0]]);
+});
+
+test('Open Play calls whole pairs when the oldest solo has no compatible group', () => {
+  let state = roster(6);
+  const [courtId, otherCourt] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  for (const entry of [[ids[0]], ids.slice(1, 3), ids.slice(3, 5)]) {
+    state = checkIn(state, 'open', courtId, entry);
+  }
+  state = checkIn(state, 'open', otherCourt, [ids[5]]);
+  const [solo, firstPair, secondPair, otherSolo] = state.open;
+  assert.deepEqual(nextGroup(state, courtId).map(entry => entry.id), [firstPair.id, secondPair.id]);
+  assert.deepEqual(nextGroup(state).map(entry => entry.id), [firstPair.id, secondPair.id]);
+
+  const sameSkill = dispatch(state, 'settings', { matching: 'same' });
+  assert.deepEqual(nextGroup(sameSkill, courtId).map(entry => entry.id), [firstPair.id, secondPair.id]);
+  sameSkill.players[4].skill = 'Advanced';
+  assert.deepEqual(nextGroup(sameSkill, courtId), []);
+
+  const called = dispatch(state, 'call-next', { courtId });
+  assert.deepEqual(called.matches[0].sides.map(side => side.playerIds), [firstPair.playerIds, secondPair.playerIds]);
+  assert.deepEqual(eligible(called).map(entry => entry.id), [solo.id, otherSolo.id]);
+
+  state = dispatch(state, 'queue-action', { mode: 'open', id: otherSolo.id, action: 'move-court', courtId });
+  assert.deepEqual(nextGroup(state, courtId).map(entry => entry.id), [solo.id, firstPair.id, otherSolo.id]);
+});
+
+test('a newly checked-in pair waits for opponents and gets the next call ahead of returning players', () => {
+  let state = roster(10);
+  const [first, second, third] = state.courts.map(court => court.id);
+  const ids = state.players.map(player => player.id);
+  for (const playerId of ids.slice(0, 8)) state = checkIn(state, 'open', null, [playerId]);
+  state = dispatch(state, 'call-next', { courtId: first });
+  state = dispatch(state, 'call-next', { courtId: second });
+  state = checkIn(state, 'open', null, ids.slice(8));
+  const newPair = state.open.at(-1);
+  assert.deepEqual(eligible(state, 'open', null), [newPair]);
+  assert.deepEqual(nextCourtGroup(state, third).group, []);
+
+  state = dispatch(state, 'save-result', { matchId: state.matches[0].id, result: [11, 0] });
+  assert.deepEqual(nextCourtGroup(state, first).group.map(entry => entry.playerIds), [newPair.playerIds, [ids[0]], [ids[1]]]);
+  state = dispatch(state, 'call-next', { courtId: first });
+  assert.deepEqual(state.matches.at(-1).sides.map(side => side.playerIds), [newPair.playerIds, ids.slice(0, 2)]);
+  assert.equal(state.matches[1].courtId, second);
 });
 
 test('court closure rejects new check-ins, while reopening keeps the lineup and permits moves', () => {

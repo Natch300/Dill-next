@@ -41,6 +41,7 @@ export class ClubStore extends EventTarget{
     this.pending=false;
     this.userId=null;
     this.courtScope=null;
+    this.scopedCourtCount=null;
     this.staffBoard=null;
     this.staffError='';
   }
@@ -102,7 +103,10 @@ export class ClubStore extends EventTarget{
     if(!this.token&&this.userId)await this.refreshRole();if(this.role==='visitor'){this.state=emptyState();this.status="Open the session on the organizer's original browser";this.notify();return;}
     let result;if(this.role==='organizer'){const{data,error}=await this.client.from('club_state').select('payload,version').eq('club_id',this.clubId).single();if(error)throw error;result=data;}else if(this.role==='member')result=await this.rpc('read_member_board',{p_club:this.clubId});else result=await this.rpc('read_board',{p_token:this.token});
     if(result.version>=this.version){
-      if(this.token&&'court_id' in result)this.courtScope=inviteScope(result);
+      if(this.token&&'court_id' in result){
+        this.courtScope=inviteScope(result);
+        this.scopedCourtCount=result.court_count??null;
+      }
       this.state=retireLegacyModes(result.payload);
       if(this.role==='organizer')normalizeTournamentStatus(this.state);
       this.version=result.version;

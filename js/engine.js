@@ -1,6 +1,6 @@
 import { startScore, rally, undo, validResult } from './scoring.js';
 import { uid, generateTournament, correctTournament, tournamentRules, validateTournamentRules, hasPlayoffs, seedPlayoffs, resolveMatches, supportsThirdPlace, tournamentStatus } from './tournament.js';
-import { COURT_CAPACITY, courtCheckIn, courtPlayerIds, entryPlayers, queueEntries } from './court-queues.js';
+import { COURT_CAPACITY, courtCapacity, courtCheckIn, courtPlayerIds, entryPlayers, queueEntries } from './court-queues.js';
 export const modes = { open: 'Open Play', tournament: 'Tournament' };
 export const skills = ['Beginner', 'Intermediate', 'Advanced'];
 export const openPlayTargets = [11, 15, 21];
@@ -152,32 +152,46 @@ export function openReplacementPlayers(s, matchId, playerId) {
   }
 
   // A direct booking can include walk-ins. Remove the departing player's spot before testing capacity.
+  const capacity = courtCapacity(s);
   const courtPlayers = courtPlayerIds(s, 'open', match.courtId);
   courtPlayers.delete(playerId);
   return availablePairMatchPlayers(s, match.courtId).filter(({id}) =>
     (!entries.has(id) || entries.get(id).playerIds.length === 1) &&
-    (courtPlayers.has(id) || courtPlayers.size < COURT_CAPACITY));
+    (capacity === null || courtPlayers.has(id) || courtPlayers.size < capacity));
 }
 export function nextGroup(s, courtId) {
-  const waiting = eligible(s, 'open', courtId).filter(entry => openPlayUsesCourt(s, entry.courtId)), size = s.settings.openSize;
-  const scopes = new Map();
-  for (const entry of waiting) {
-    const scope = entry.courtId ?? null;
-    if (!scopes.has(scope)) scopes.set(scope, []);
-    scopes.get(scope).push(entry);
+  const size = s.settings.openSize;
+  const sameSkill = s.settings.matching === 'same';
+  const levels = sameSkill ? new Map(s.players.map(({ id, skill }) => [id, skill])) : null;
+  const remainingByQueue = new Map();
+  const candidates = [];
+  for (const entry of eligible(s, 'open', courtId)) {
+    const players = entry.playerIds.length;
+    if (players < 1 || players > size / 2 || !openPlayUsesCourt(s, entry.courtId)) continue;
+    const level = levels?.get(entry.playerIds[0]);
+    if (sameSkill && entry.playerIds.some(id => levels.get(id) !== level)) continue;
+    const key = `${entry.courtId ?? ''}:${level ?? ''}`;
+    const counts = remainingByQueue.get(key) ?? [0, 0, 0];
+    counts[players]++;
+    remainingByQueue.set(key, counts);
+    candidates.push({ entry, players, counts });
   }
-  for (const first of waiting) {
-    const selected = [first]; let count = first.playerIds.length;
-    if (count > size / 2) continue;
-    const level = player(s, first.playerIds[0])?.skill;
-    if (s.settings.matching === 'same' && first.playerIds.some(id => player(s, id)?.skill !== level)) continue;
-    for (const e of scopes.get(first.courtId ?? null)) {
-      if (e === first || e.playerIds.length > size / 2 || count + e.playerIds.length > size) continue;
-      if (s.settings.matching === 'same' && e.playerIds.some(id => player(s, id)?.skill !== level)) continue;
-      selected.push(e); count += e.playerIds.length;
-      if (count === size) break;
-    }
-    if (count === size) return selected;
+
+  const group = [];
+  let remaining = size;
+  let selectedQueue;
+  for (const { entry, players, counts } of candidates) {
+    if (selectedQueue && counts !== selectedQueue) continue;
+    counts[players]--;
+    if (players > remaining) continue;
+    const need = remaining - players;
+    // Take the oldest entry that still leaves enough whole pairs and solos to fill the court.
+    const pairs = Math.min(counts[2], Math.floor(need / 2));
+    if (need - 2 * pairs > counts[1]) continue;
+    selectedQueue = counts;
+    group.push(entry);
+    remaining = need;
+    if (remaining === 0) return group;
   }
   return [];
 }
@@ -210,9 +224,11 @@ function getCourt(s, id, mode) {
   return c;
 }
 function checkCapacity(s, mode, court, playerIds) {
+  const capacity = courtCapacity(s);
+  if (capacity === null) return;
   const players = courtPlayerIds(s, mode, court.id);
   for (const id of playerIds) players.add(id);
-  if (players.size > COURT_CAPACITY) fail(`${court.name} is full for ${modes[mode]} (maximum ${COURT_CAPACITY} players).`);
+  if (players.size > capacity) fail(`${court.name} is full for ${modes[mode]} (maximum ${capacity} players).`);
 }
 function checkInCourt(s, mode, courtId, playerIds) {
   if (courtId == null) return null;
@@ -596,6 +612,15 @@ export function dispatch(input, command, payload = {}) {
       const count = Number(p.courts ?? s.courts.length);
       if (!Number.isInteger(count) || count < 1) fail('Enter a whole number of courts greater than zero.');
       if (count > 0xffffffff) fail('This device cannot represent that many courts.');
+      if (count > 1 && courtCapacity(s) === null) {
+        const [court] = s.courts;
+        for (const mode of Object.keys(modes)) {
+          const players = courtPlayerIds(s, mode, court.id).size;
+          if (players > COURT_CAPACITY) {
+            fail(`${court.name} has ${players} ${modes[mode]} players. Reduce that count to ${COURT_CAPACITY} before adding courts.`);
+          }
+        }
+      }
       const removed = s.courts.slice(count);
       if (removed.some(c => c.matchId)) fail('Finish or release active games before removing their courts.');
       if (removed.some(court => !openPlayUsesCourt(s, court.id))) {

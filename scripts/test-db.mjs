@@ -983,5 +983,65 @@ await check('clearing an unplayed shared tournament preserves arrivals, reservat
   assert.deepEqual(board.payload.matches,[]);
   assert.equal(board.payload.courtCheckIns[0].name,'Tournament arrival');
 });
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/012_single_court_capacity.sql','utf8'));
+await check('one-court QR check-ins exceed 16 and adding a second court restores the limit',async()=>{
+  let state=dispatch(emptyState(),'settings',{courts:1});
+  const courtId=state.courts[0].id;
+  state=dispatch(state,'new-tournament',{division:'Open singles'});
+  for(let i=1;i<=16;i++){
+    state=dispatch(state,'register-and-join',{name:'Open player '+i,skill:'Intermediate',mode:'open',courtId});
+    state=dispatch(state,'register-and-join',{name:'Tournament player '+i,skill:'Intermediate',mode:'tournament',courtId});
+  }
+  await as(org);
+  const session=await rpc('start_open_play',[state]);
+  const read=async()=> (await db.query('select payload,version from public.club_state where club_id=$1',[session.club_id])).rows[0];
+  const commit=(version,payload)=>rpc('commit_club',[session.club_id,version,payload,'settings']);
+  const open=await rpc('create_court_invite',[session.club_id,courtId,'open',12]);
+  const tournament=await rpc('create_court_invite',[session.club_id,courtId,'tournament',12]);
+  const checkIn={name:'QR player',skill:'Intermediate'};
+
+  await as(guest);
+  await rpc('accept_invite',[open.token]);
+  await rpc('guest_action',[open.token,'join',{...checkIn,partner:'QR partner'}]);
+  const openBoard=await rpc('read_board',[open.token]);
+  assert.equal(openBoard.court_count,1);
+  assert.equal(openBoard.payload.open.flatMap(entry=>entry.playerIds).length,18);
+  await as(stranger);
+  await rpc('accept_invite',[tournament.token]);
+  await rpc('guest_action',[tournament.token,'join',checkIn]);
+  const tournamentBoard=await rpc('read_board',[tournament.token]);
+  assert.equal(tournamentBoard.court_count,1);
+  assert.equal(tournamentBoard.payload.courtCheckIns.length,17);
+
+  await as(org);
+  const before=await read();
+  const expanded=structuredClone(before.payload);
+  expanded.courts.push({id:crypto.randomUUID(),name:'Court 2',status:'closed',matchId:null});
+  // Commit directly to exercise the server limit independently of the frontend's settings guard.
+  await assert.rejects(commit(before.version,expanded),/Reduce Open Play on Court 1 to 16 players/);
+  assert.deepEqual(await read(),before);
+  expanded.open.splice(0,2);
+  await assert.rejects(commit(before.version,expanded),/Reduce Tournament on Court 1 to 16 players/);
+  assert.deepEqual(await read(),before);
+  expanded.courtCheckIns.shift();
+  const twoCourts=await commit(before.version,expanded);
+  assert.equal(twoCourts.payload.courts[1].status,'closed');
+
+  await as(viewer);
+  for(const {token} of [open,tournament]){
+    await rpc('accept_invite',[token]);
+    const board=await rpc('read_board',[token]);
+    assert.equal(board.court_count,2);
+    assert.deepEqual(board.payload.courts.map(court=>court.id),[courtId]);
+    await assert.rejects(rpc('guest_action',[token,'join',checkIn]),/limit is 16/);
+  }
+  await as(org);
+  const oneCourt=await commit(twoCourts.version,{...twoCourts.payload,courts:twoCourts.payload.courts.slice(0,1)});
+  assert.equal(oneCourt.payload.courts.length,1);
+  await as(viewer);
+  await rpc('guest_action',[open.token,'join',checkIn]);
+  assert.equal((await rpc('read_board',[open.token])).court_count,1);
+});
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

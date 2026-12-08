@@ -53,9 +53,11 @@ On each Open Play court, choose **Scoring rules** to play to **11**, **15**, or 
 
 After calling a group, open the court’s options and select **Share scoring link**. Staff can scan the QR or open the link on another device to start scoring, record rallies, undo, and save the result. The link covers only that game and expires after two hours, when the game is saved or released, or when you revoke it. Staff scoring on another device needs a shared online session and migration 008. You can still score locally on the organizer’s device.
 
-Each court has up to 16 Open Play places and 16 tournament check-ins, including paused, called, and playing participants. Partners use two places. A physical court can host one game at a time. Open Play keeps pairs in the selected queue. Tournament check-in records arrivals for the current event. Tournament registration, seeding, and match assignment happen in **Entrants** and **Matches**.
+With one configured court, Open Play and tournament court check-ins have no player limit. With two or more courts, each court has up to 16 Open Play places and 16 tournament check-ins, including paused, called, and playing participants. Partners use two places. If a single-court queue already exceeds 16, reduce it before adding another court. A physical court can host one game at a time. Tournament check-in records arrivals for the current event. Tournament registration, seeding, and match assignment happen in **Entrants** and **Matches**.
 
 Older check-ins and the general session QR use **Unassigned**. Use **Change court** to move a waiting player or pair. The court’s own queue only calls its own players. On **Courts**, a free court with an empty queue can also take an unassigned group. Check-in from another phone requires a shared session, a reachable website address, and the Supabase setup below.
+
+A doubles call needs four eligible players from the same queue. A checked-in pair stays together and waits for another pair or two solo players. For games called from the queue, returning players join the back of their original queue. **Up next** shows who is waiting and what the queue needs before it can call a group.
 
 After an Open Play group is called, choose **Edit teams** on the court card to adjust partners, swap sides, or set the first serving side. The edit applies to that game before scoring starts. Original queue pairs stay together when they rejoin the queue.
 
@@ -144,6 +146,7 @@ No SQL is needed for one-device play. For shared check-in and history:
    - `supabase/migrations/009_tournament_courts.sql`
    - `supabase/migrations/010_direct_pair_matches.sql`
    - `supabase/migrations/011_remove_court_limit.sql`
+   - `supabase/migrations/012_single_court_capacity.sql`
 2. If the project already has migrations, apply the outstanding files in order. **007** retires Social Mixer and Challenge Court from shared sessions. It disables their QR codes, clears their queues, and frees courts from unfinished games while keeping completed match records. The seed files are optional.
 3. Enable **Anonymous Sign-Ins** in Authentication for temporary organizers and QR guests. Enable Email/Password for optional history accounts.
 4. Configure Auth site and allowed redirect URLs for your Vercel URL and `http://localhost:5173`. Email confirmation follows project settings.

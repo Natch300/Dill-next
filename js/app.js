@@ -2,7 +2,7 @@ import {stageHistory} from './event-history.js';
 import { ClubStore } from './club-store.js';
 import { PairingBoard } from './pairing-board.js';
 import { modes, skills, player, activeMatch, nextGroup, nextCourtGroup, eligible, estimateWait, busyPlayers, clearableOpenEntries, openCourtTarget, openPlayRules, openPlayTargets, openPlayUsesCourt, tournamentUsesCourt, availablePairMatchPlayers, openReplacementPlayers, canClearTournamentEntrants } from './engine.js';
-import { COURT_CAPACITY, courtPlayerIds, courtCheckIn } from './court-queues.js';
+import { COURT_CAPACITY, courtCapacity, courtPlayerIds, courtCheckIn } from './court-queues.js';
 import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage, tournamentTarget, tournamentPodium } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
 import { escapeHTML as esc, icon, brandMark, button as btn, picker, field, stepper, initials, formatDate, contrastText, setupComponents } from './components.js';
@@ -65,6 +65,12 @@ function courtQueueHash(kind,courtId){
 }
 function courtCount(kind,courtId){
   return courtPlayerIds(s(),kind,courtId).size;
+}
+function courtCountText(count,capacity,separator=' of '){
+  return capacity===null?String(count):`${count}${separator}${capacity}`;
+}
+function playerCountText(count,capacity){
+  return `${courtCountText(count,capacity)} ${capacity===null&&count===1?'player':'players'}`;
 }
 function courtForMode(kind,courtId){
   return kind==='tournament'?tournamentUsesCourt(s(),courtId):openPlayUsesCourt(s(),courtId);
@@ -308,7 +314,8 @@ function manageCourtsButton() {
 function courtQueuePicker(kind,subtab=courtQueueTab(kind)){
   const courts = s().courts.filter(court=>courtForMode(kind,court.id));
   const scoped = courts.some(court=>court.id===routeCourtId);
-  const options = courts.map(court=>`<option value="${court.id}" ${court.id===routeCourtId?'selected':''}>${esc(court.name)} · ${courtCount(kind,court.id)}/${COURT_CAPACITY}${court.status==='closed'?' · Closed':''}</option>`).join('');
+  const capacity=courtCapacity(s());
+  const options = courts.map(court=>`<option value="${court.id}" ${court.id===routeCourtId?'selected':''}>${esc(court.name)} · ${courtCountText(courtCount(kind,court.id),capacity,'/')}${court.status==='closed'?' · Closed':''}</option>`).join('');
   return `<div class="court-queue-switch">
     <label for="court-queue-select">${kind==='tournament'?'Check-in court':'Court queue'}</label>
     <select id="court-queue-select" data-queue-tab="${subtab}">
@@ -322,15 +329,12 @@ main.addEventListener('change',event=>{
   if(event.target.id==='court-queue-select')go(mode,event.target.dataset.queueTab,event.target.value || null);
 });
 function scopeButtons(kind,court){
-  const disabled = court.status==='closed'||courtCount(kind,court.id)>=COURT_CAPACITY||kind==='tournament'&&!s().tournament;
+  const capacity=courtCapacity(s());
+  const disabled = court.status==='closed'||(capacity!==null&&courtCount(kind,court.id)>=capacity)||kind==='tournament'&&!s().tournament;
   return `<div class="court-scope-actions">
     ${btn(icon('plus')+' Add player','add-player',`data-court="${court.id}" ${disabled?'disabled':''}`,'primary small')}
     ${btn(icon('qr')+' Court QR','share',`data-court="${court.id}" ${court.status==='closed'||kind==='tournament'&&!s().tournament?'disabled':''}`,'secondary small')}
   </div>`;
-}
-function firstCallableCourt(){
-  const {court,group}=nextCourtGroup(s());
-  return group?.length?court:null;
 }
 function hasScopedLine(courtId){
   return s().open.some(entry=>entry.courtId===courtId);
@@ -352,14 +356,17 @@ function courtsBoard(title, quickAction = '') {
     </section>`;
 }
 function courtWorkspace() {
-  const court = firstCallableCourt();
-  const call = btn(icon('play')+' Call next group','call-first-court',court?'':'disabled','primary small');
+  const next=nextCourtGroup(s());
+  const waiting=eligible(s());
+  const count=waiting.reduce((total,entry)=>total+entry.playerIds.length,0);
+  const canCall=Boolean(next.group?.length);
+  const call = btn(icon('play')+' Call next group','call-first-court',canCall?'':'disabled','primary small');
   return `
     <div class="workspace">
       ${courtsBoard('The courts',`<div class="court-quick-actions">${call}</div>`)}
       <aside class="queue-panel">
-        <div class="section-title"><h2>Up next</h2><span class="count">${eligible(s()).length} waiting</span></div>
-        ${queuePreview(court)}
+        <div class="section-title"><h2>Up next</h2><span class="count">${count} waiting</span></div>
+        ${queuePreview(waiting,canCall?next:null)}
       </aside>
     </div>`;
 }
@@ -422,6 +429,7 @@ function courtCard(court,display=false) {
   const allowed = !manage||courtForMode(mode,court.id);
   const exclusive = manage&&(mode==='open'&&!allowed?'Tournament only':mode==='tournament'&&s().tournament?.status!=='completed'&&s().tournament?.courtIds&&!allowed?'Open Play only':'');
   const count = manage?courtCount(mode,court.id):0;
+  const capacity=courtCapacity(s());
   return `<article class="court-card ${court.status}" id="court-${court.id}">
     <div class="court-head"><span class="court-number">${icon('court')}<span class="court-name" title="${esc(court.name)}">${esc(court.name)}</span></span>${exclusive?'<span class="badge court-use-badge">'+exclusive+'</span>':badge(court.status)}</div>
     ${match ? courtMatchContent(match) : `<div class="empty-court">
@@ -430,8 +438,8 @@ function courtCard(court,display=false) {
     </div>`}
     ${manage&&allowed&&(!match||match.mode===mode)?courtActions(court,match):''}
     ${manage&&allowed?`<div class="court-check-in-bar">
-      <a class="court-line-link" href="${courtQueueHash(mode,court.id)}" aria-label="${esc(court.name)} ${mode==='tournament'?'check-in':'queue'}, ${count} of ${COURT_CAPACITY} players">
-        ${icon('people')} <span>${mode==='tournament'?'Check-in':'Queue'} <strong>${count}/${COURT_CAPACITY}</strong></span>
+      <a class="court-line-link" href="${courtQueueHash(mode,court.id)}" aria-label="${esc(court.name)} ${mode==='tournament'?'check-in':'queue'}, ${playerCountText(count,capacity)}">
+        ${icon('people')} <span>${mode==='tournament'?'Check-in':'Queue'} <strong>${courtCountText(count,capacity,'/')}</strong></span>
       </a>
       <div class="court-check-in-tools">
         ${mode==='open'?btn(icon('settings')+` To ${match?.mode==='open'?gameRules(match).target:openCourtTarget(court)}`,'open-court-scoring',`data-id="${court.id}" aria-label="Scoring rules for ${esc(court.name)}"`,'quiet small'):''}
@@ -441,16 +449,29 @@ function courtCard(court,display=false) {
   </article>`;
 }
 function elapsed(value) { const min=Math.max(0,Math.floor((Date.now()-new Date(value))/60000)); return `${min} min`; }
-function queuePreview(court) {
-  const scope=court&&hasScopedLine(court.id)?court.id:null;
-  const list=eligible(s(),'open',scope),group=nextGroup(s(),scope);
-  const queueLink=scope?courtQueueHash('open',scope):'#open/queue';
+function queueCallStatus(waiting,group){
+  if(group.length)return 'Group ready. Waiting for an available court.';
+  const size=s().settings.openSize;
+  const needed=size-waiting.reduce((total,entry)=>total+entry.playerIds.length,0);
+  if(needed>0)return `${needed} more ${needed===1?'player':'players'} needed for ${size===4?'doubles':'singles'}. Add or move players into this queue.`;
+  return 'No automatic group is ready. Use Mixed skills or select a group manually.';
+}
+function queuePreview(waiting,call) {
+  const previewEntry=call?call.group[0]:waiting[0];
+  const scope=previewEntry?.courtId??null;
+  const queue=s().courts.find(court=>court.id===scope);
+  const list=waiting.filter(entry=>(entry.courtId??null)===scope);
+  const group=call?.group??nextGroup(s(),scope);
+  const queueLink=queue?courtQueueHash('open',scope):'#open/queue';
+  const names=group.length
+    ? group.flatMap(entry=>entry.playerIds.map(id=>esc(player(s(),id)?.name.split(' ')[0]))).join(' <span>·</span> ')
+    : list.length?esc(list[0].name):'';
+  const status=call?`Ready on ${call.court.name}`:list.length?queueCallStatus(list,group):'Add players to see who’s up next.';
   return `<div class="next-group">
-    <span class="eyebrow">${esc(scope?court.name:'Next on court')}</span>
-    ${group.length?`<h3>${group.flatMap(entry=>entry.playerIds.map(id=>esc(player(s(),id)?.name.split(' ')[0]))).join(' <span>·</span> ')}</h3>
-      <p>${esc(scope?court.name:'From the unassigned queue')}</p>`
-      :'<p>Open a court queue to see who’s waiting.</p>'}
-    ${btn(icon('play')+' Call next','call-next',court?`data-court="${court.id}"`:'disabled','primary full')}
+    <span class="eyebrow">${esc(queue?`${queue.name} queue`:'Unassigned queue')}</span>
+    ${names?`<h3>${names}</h3>`:''}
+    <p>${esc(status)}</p>
+    ${btn(icon('play')+' Call next','call-next',call?`data-court="${call.court.id}"`:'disabled','primary full')}
   </div>
   <div class="queue-mini">${list.slice(0,5).map((entry,i)=>`
     <div class="queue-mini-row">
@@ -508,13 +529,15 @@ function queueView() {
   const scope = court?.id ?? null;
   const list = s().open.filter(entry=>(entry.courtId??null)===scope).sort((a,b)=>a.arrived-b.arrived);
   const waiting = eligible(s(),'open',scope);
+  const waitingPlayers=waiting.reduce((total,entry)=>total+entry.playerIds.length,0);
   const wait = estimateWait(s(),0,scope);
   const canCall = !!nextCourtGroup(s(),scope,true).group?.length;
+  const callStatus=!canCall&&waiting.length?queueCallStatus(waiting,nextGroup(s(),scope)):'';
   return `<section class="panel queue-console">
     ${courtQueuePicker('open')}
     <div class="queue-console-head">
       <div class="section-title">
-        <div><h2>${court?esc(court.name)+' queue':'Player queue'}</h2><p>${waiting.length} waiting${court?` · ${courtCount('open',court.id)} of ${COURT_CAPACITY} players`:` · Unassigned`}${wait===null?'':` · From ${wait} min estimated wait`}</p></div>
+        <div><h2>${court?esc(court.name)+' queue':'Player queue'}</h2><p>${waitingPlayers} waiting${court?` · ${playerCountText(courtCount('open',court.id),courtCapacity(s()))}`:` · Unassigned`}${wait===null?'':` · From ${wait} min estimated wait`}</p>${callStatus?`<p class="queue-call-status" role="status">${esc(callStatus)}</p>`:''}</div>
         ${btn(icon('play')+' Call next','call-next',`data-scope-only="true" ${court?`data-court="${court.id}"`:''} ${canCall?'':'disabled'}`,'primary')}
       </div>
       ${court?scopeButtons('open',court):''}
@@ -821,7 +844,7 @@ function tournamentCheckInView(){
   return `<section class="panel court-arrivals">
     ${courtQueuePicker('tournament')}
     <div class="section-title"><div><h2>${esc(court.name)} check-in</h2>
-      <p>${courtCount('tournament',court.id)} of ${COURT_CAPACITY} players · ${esc(event?.name||'No active tournament')}</p></div>
+      <p>${playerCountText(courtCount('tournament',court.id),courtCapacity(s()))} · ${esc(event?.name||'No active tournament')}</p></div>
       ${event?`<a class="btn quiet small" href="#tournament/entries">Manage entrants</a>`:btn('Create tournament','new-event','','secondary')}
     </div>
     ${event?`${scopeButtons('tournament',court)}
@@ -914,17 +937,19 @@ function courtGuestView(scope){
   const entry=courtCheckIn(s(),kind,courtId,store.userId);
   const match=s().matches.find(game=>game.mode===kind&&game.courtId===courtId&&game.sides.some(side=>side?.playerIds.includes(store.userId)));
   const count=courtCount(kind,courtId);
+  // A shared check-in includes just its own court. Older boards omit the venue count.
+  const capacity=store.live&&store.scopedCourtCount!==1?COURT_CAPACITY:courtCapacity(s());
   const paused=entry?.status==='paused';
   const called=kind==='open'&&entry?.status==='called';
   const status=match?(match.status==='playing'?'playing':'called'):paused?'Paused':kind==='tournament'?'Checked in':'waiting';
   const allowPartner=kind==='open'?s().settings.openSize===4:s().tournament?.division?.includes('doubles');
-  const canJoin=court&&court.status!=='closed'&&count<COURT_CAPACITY;
+  const canJoin=court&&court.status!=='closed'&&(capacity===null||count<capacity);
   return `<section class="guest-welcome guest-checkin court-guest">
     <div class="guest-checkin-intro">
       <span class="guest-symbol" aria-hidden="true">${icon(entry||match?'check':'qr')}</span>
       <span class="eyebrow">${esc(modes[kind])} · Court check-in</span>
       <h1>${esc(court?.name||'Court unavailable')}</h1>
-      <p>${count} of ${COURT_CAPACITY} players checked in</p>
+      <p>${playerCountText(count,capacity)} checked in</p>
     </div>
     ${entry||match?`<section class="panel guest-checkin-entry">
       <div class="section-title"><h2>${esc(entry?.name||player(s(),store.userId)?.name||'You’re checked in')}</h2>${badge(status)}</div>
@@ -976,7 +1001,7 @@ function addPlayerSheet(courtId = routeCourtId) {
   const savedPlayers=playerOptions().filter(option=>!listedPlayers.has(option.value));
   if(court&&!courtForMode(mode,court.id))throw new Error('Choose a court available for this play mode.');
   const allowPartner=isTournament?court&&s().tournament?.division.includes('doubles'):s().settings.openSize===4;
-  const seating = court ? `<input type="hidden" name="courtId" value="${court.id}"><p class="callout">${esc(court.name)} · ${esc(modes[mode])} · ${courtCount(mode,court.id)}/${COURT_CAPACITY} places used</p>`
+  const seating = court ? `<input type="hidden" name="courtId" value="${court.id}"><p class="callout">${esc(court.name)} · ${esc(modes[mode])} · ${playerCountText(courtCount(mode,court.id),courtCapacity(s()))}</p>`
     : !isTournament ? picker('courtId','Court queue',[{value:'',label:'Unassigned'},...courtChoices(mode)],'') : '';
   formSheet(court?`Check in at ${esc(court.name)}`:'Add a player','add-player-form',`
     ${field('name','Display name','text','','required maxlength="60"')}
@@ -991,8 +1016,9 @@ function addPlayerSheet(courtId = routeCourtId) {
   `,court?'Check in':pairingEvent?'Add to player list':isTournament?'Create player':'Add to Open Play');
 }
 function courtChoices(kind,exclude=null){
+  const capacity=courtCapacity(s());
   return s().courts.filter(court=>court.status!=='closed'&&court.id!==exclude&&courtForMode(kind,court.id)).map(court=>({
-    value:court.id,label:court.name,detail:`${courtCount(kind,court.id)}/${COURT_CAPACITY} players`
+    value:court.id,label:court.name,detail:playerCountText(courtCount(kind,court.id),capacity)
   }));
 }
 function moveQueueEntrySheet(kind,id){
@@ -1014,7 +1040,8 @@ function manageCourtsSheet() {
   formSheet('Manage courts', 'manage-courts-form', `
     <p>Set the number of courts at your venue. This court list is shared across all play modes.</p>
     ${stepper('courts', 'Number of courts', s().courts.length, 1, null)}
-    <p class="muted">Enter the total number of courts. Reducing the count removes the highest-numbered courts first. Finish games and move or remove their check-ins before saving.</p>`,
+    <p class="muted">One court has no player limit. With two or more courts, each court has ${COURT_CAPACITY} player places per play mode.</p>
+    <p class="muted">Reducing the count removes the highest-numbered courts first. Finish games and move or remove their check-ins before saving.</p>`,
     'Save court count');
 }
 
@@ -1486,10 +1513,11 @@ async function shareSheet(scope=null){
     const court=s().courts.find(item=>item.id===scope.courtId);
     if(!court||court.status==='closed')throw new Error('Open this court before sharing check-in.');
     if(!courtForMode(scope.mode,court.id))throw new Error('Choose a court available for this play mode before sharing check-in.');
+    const capacity=courtCapacity(s());
     const attrs=`data-court="${esc(court.id)}" data-mode="${esc(scope.mode)}"`;
     openSheet(`Check-in QR · ${esc(court.name)}`,`<div class="sheet-form">
-      <p>${esc(modes[scope.mode])} · ${courtCount(scope.mode,court.id)} of ${COURT_CAPACITY} player places used.</p>
-      ${store.live?`<p>Players who scan this code check in to this court. Each person uses one place, including partners.</p>
+      <p>${esc(modes[scope.mode])} · ${playerCountText(courtCount(scope.mode,court.id),capacity)}</p>
+      ${store.live?`<p>Players who scan this code check in to this court.${capacity===null?'':' Each person uses one place, including partners.'}</p>
         ${btn(icon('qr')+' Generate court QR','create-invite',`${attrs} data-role="guest"`,'primary full')}
         <div id="share-result" aria-live="polite"></div>
         <p class="muted">The link expires after 12 hours. Both devices need internet.</p>

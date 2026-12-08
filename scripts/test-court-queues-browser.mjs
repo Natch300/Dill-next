@@ -81,11 +81,70 @@ try{
   await local.close();
   console.log('PASS manual court check-ins, separate queues, court-specific calls and the 16-player cap');
 
+  const singleCourt = await browser.newContext({viewport:{width:1440,height:1000}});
+  const remoteRequests = [];
+  await singleCourt.route('**/*', route => {
+    if (new URL(route.request().url()).origin === new URL(origin).origin) return route.continue();
+    remoteRequests.push(route.request().url());
+    return route.abort();
+  });
+  await singleCourt.routeWebSocket('**/*', socket => {
+    remoteRequests.push(socket.url());
+    return socket.close();
+  });
+  await fixture(singleCourt, seedCourt(seed, first.id, 16));
+  const capacityPage = await pageFor(singleCourt);
+  const readCapacityState = () => capacityPage.evaluate(key => JSON.parse(localStorage.getItem(key)), OFFLINE_KEY);
+  const courtCountForm = capacityPage.locator('#manage-courts-form');
+  async function setCourtCount(count) {
+    await capacityPage.getByRole('button', {name:'Manage courts',exact:true}).click();
+    await courtCountForm.getByRole('spinbutton', {name:'Number of courts',exact:true}).fill(String(count));
+    await courtCountForm.getByRole('button', {name:'Save court count',exact:true}).click();
+  }
+  const capacityQueue = capacityPage.locator('.queue-console');
+  const addToCourt = capacityQueue.locator('.court-scope-actions').getByRole('button', {name:'Add player',exact:true});
+  await capacityPage.goto(appUrl('open/courts'));
+  await setCourtCount(1);
+  await expect(courtCountForm).not.toBeVisible();
+  await expect(capacityPage.locator('.court-grid .court-card')).toHaveCount(1);
+  await expect(capacityPage.locator(`#court-${first.id} .court-line-link`)).not.toContainText('16/16');
+  await capacityPage.goto(appUrl('open/queue/' + first.id));
+  await expect(addToCourt).toBeEnabled();
+  await checkInManually(capacityPage, 'Seventeenth Player');
+  await expect(capacityQueue.getByText(/17 players/)).toBeVisible();
+  await expect(capacityQueue.getByText(/of 16 players/)).toHaveCount(0);
+  await expect(addToCourt).toBeEnabled();
+  const overCapacity = await readCapacityState();
+  assert.equal(courtPlayerIds(overCapacity.state, 'open', first.id).size, 17);
+
+  await capacityPage.goto(appUrl('open/courts'));
+  await setCourtCount(2);
+  await expect(courtCountForm.getByRole('alert')).toContainText(/16/);
+  await expect(courtCountForm.getByRole('alert')).toContainText(/reduce|move|remove/i);
+  assert.deepEqual(await readCapacityState(), overCapacity, 'A rejected court count change preserves the queue and court settings');
+  await capacityPage.getByRole('button', {name:'Close dialog',exact:true}).click();
+  await capacityPage.goto(appUrl('open/queue/' + first.id));
+  const extraPlayer = capacityQueue.locator('.queue-row').filter({hasText:'Seventeenth Player'});
+  await extraPlayer.getByLabel('More actions for Seventeenth Player').click();
+  await extraPlayer.getByRole('button', {name:'Remove from queue',exact:true}).click();
+  await expect(extraPlayer).toHaveCount(0);
+
+  await capacityPage.goto(appUrl('open/courts'));
+  await setCourtCount(2);
+  await expect(courtCountForm).not.toBeVisible();
+  await expect(capacityPage.locator('.court-grid .court-card')).toHaveCount(2);
+  await capacityPage.goto(appUrl('open/queue/' + first.id));
+  await expect(capacityQueue.getByText('16 of 16 players', {exact:false})).toBeVisible();
+  await expect(addToCourt).toBeDisabled();
+  assert.deepEqual(remoteRequests, []);
+  await singleCourt.close();
+  console.log('PASS a single court accepts the seventeenth player and keeps its queue when switching back to capped courts is blocked');
+
   const liveSeed=emptyState();
   const [liveFirst,liveSecond]=liveSeed.courts;
   const clubId=liveSeed.session.id;
   let shared, scope, joinCount=0;
-  async function mockSupabase(context,userId){
+  async function mockSupabase(context,userId,{includeCourtCount=true}={}){
     await context.routeWebSocket('wss://**',route=>route.close());
     await context.route('https://*.supabase.co/**',async route=>{
       const request=route.request(),path=new URL(request.url()).pathname,data=request.postDataJSON();
@@ -108,7 +167,10 @@ try{
         if(data.p_token===retiredToken)response.play_mode='challenge';
       }else if(path==='/rest/v1/rpc/read_board'){
         assert.equal(data.p_token,token);
-        response={...scope,...shared};
+        const payload={...shared.payload,courts:shared.payload.courts.filter(court=>court.id===scope.court_id),
+          open:shared.payload.open.filter(entry=>entry.courtId===scope.court_id)};
+        response={...scope,payload,version:shared.version,
+          ...(includeCourtCount?{court_count:shared.payload.courts.length}:{})};
       }else if(path==='/rest/v1/rpc/guest_action'){
         assert.equal(userId,guestId);
         assert.deepEqual(data,{p_token:token,p_action:'join',p_data:{name:'Phone Guest',skill:'Intermediate',partner:''}});
@@ -199,7 +261,7 @@ try{
   assert.equal(courtPlayerIds(shared.payload,'open',liveSecond.id).size,0);
 
   const secondPhone=await browser.newContext();
-  await mockSupabase(secondPhone,otherGuestId);
+  await mockSupabase(secondPhone,otherGuestId,{includeCourtCount:false});
   const lateGuest=await pageFor(secondPhone);
   await lateGuest.goto(qrUrl.href);
   await expect(lateGuest.getByRole('heading',{name:'Court queue is full',exact:true})).toBeVisible();
@@ -214,8 +276,25 @@ try{
   await expect(lateGuest.getByRole('heading',{name:'This link is unavailable.'})).toBeVisible();
   await expect(lateGuest.getByText('Ask the organizer for a current Open Play or Tournament QR code.')).toBeVisible();
   await expect(lateGuest.locator('#guest-form')).toHaveCount(0);
-  assert.deepEqual(errors,[]);
+  await Promise.all([host.close(),phone.close(),secondPhone.close()]);
   console.log('PASS court QR sharing, token scope, capacity and retired link handling');
+
+  const onlyLiveCourt = seedCourt(dispatch(liveSeed,'settings',{courts:1}),liveFirst.id,16);
+  shared = {club_id:clubId,payload:onlyLiveCourt,version:1};
+  const singleCourtPhone = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await mockSupabase(singleCourtPhone,guestId);
+  const singleCourtGuest = await pageFor(singleCourtPhone);
+  await singleCourtGuest.goto(qrUrl.href);
+  await expect(singleCourtGuest.getByText('16 players checked in',{exact:true})).toBeVisible();
+  await singleCourtGuest.getByLabel('Your display name',{exact:true}).fill('Phone Guest');
+  await singleCourtGuest.locator('#guest-form').getByRole('button',{name:'Check in',exact:true}).tap();
+  await expect(singleCourtGuest.getByRole('heading',{name:'Phone Guest',exact:true})).toBeVisible();
+  await expect(singleCourtGuest.getByText('17 players checked in',{exact:true})).toBeVisible();
+  assert.equal(courtPlayerIds(shared.payload,'open',liveFirst.id).size,17);
+  assert.equal(joinCount,2);
+  assert.deepEqual(errors,[]);
+  await singleCourtPhone.close();
+  console.log('PASS scoped QR accepts more than 16 players when the shared session has one court');
 }finally{
   await browser.close();
 }

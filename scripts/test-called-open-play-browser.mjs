@@ -178,8 +178,61 @@ try {
   for (const name of waitingGroup) await expect(rotationCourt).toContainText(name,{timeout:3000});
   const rotated = await rotationPage.evaluate(key => JSON.parse(localStorage.getItem(key)).state,OFFLINE_KEY);
   assert.deepEqual(rotated.open.filter(entry => entry.status === 'waiting').map(entry => entry.name),firstGroup);
-  assert.deepEqual(errors,[]);
   console.log('PASS finishing live scoring calls the waiting group before any players who just finished');
+  await rotation.close();
+
+  const latePair = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  let latePairState = emptyState();
+  const [pairCourt, otherCourt] = latePairState.courts;
+  for (const [court, participants] of [[pairCourt,['Inez','Jay','Kai','Luz']],[otherCourt,['Mia','Noel','Oli','Paz']]]) {
+    for (const name of participants) {
+      latePairState = dispatch(latePairState, 'register-and-join', {name,skill:'Intermediate',courtId:court.id});
+    }
+    latePairState = dispatch(latePairState, 'call-next', {courtId:court.id,scopeOnly:true});
+  }
+  await latePair.addInitScript(({key,state}) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key,JSON.stringify({state,version:1}));
+  },{key:OFFLINE_KEY,state:latePairState});
+  const latePairPage = await latePair.newPage();
+  latePairPage.on('pageerror',error => errors.push(error.message));
+  const goLatePair = tab => latePairPage.goto(`${origin}/club.html?play=1#open/${tab}`);
+  const latePairSheet = latePairPage.locator('dialog');
+  const pairQueue = latePairPage.locator('.queue-console');
+  const pairCourtCard = latePairPage.locator(`#court-${pairCourt.id}`);
+  const otherCourtCard = latePairPage.locator(`#court-${otherCourt.id}`);
+
+  await goLatePair('queue/'+pairCourt.id);
+  await pairQueue.locator('.court-scope-actions').getByRole('button',{name:'Add player',exact:true}).tap();
+  await latePairSheet.getByLabel('Display name',{exact:true}).fill('Quin');
+  await latePairSheet.getByLabel(/Partner.s name/).fill('Rae');
+  await latePairSheet.getByRole('button',{name:'Check in',exact:true}).tap();
+  await expect(pairQueue.getByText('Quin & Rae',{exact:true})).toBeVisible();
+  await expect(pairQueue).toContainText('2 more players needed for doubles');
+  await expect(pairQueue.getByRole('button',{name:'Call next',exact:true})).toBeDisabled();
+
+  await goLatePair('courts');
+  const upNext = latePairPage.locator('.queue-panel');
+  await expect(upNext).toContainText('Quin & Rae');
+  await expect(upNext).toContainText('2 more players needed for doubles');
+  await expect(upNext.getByText('2 waiting',{exact:true})).toBeVisible();
+  await expect(upNext.getByRole('link',{name:/View full queue/})).toHaveAttribute('href','#open/queue/'+pairCourt.id);
+  await expect(latePairPage.locator('.court-quick-actions').getByRole('button',{name:'Call next group',exact:true})).toBeDisabled();
+  await expect(pairCourtCard).toHaveClass(/called/);
+  await expect(otherCourtCard).toHaveClass(/called/);
+
+  await pairCourtCard.getByLabel(`Options for ${pairCourt.name}`).tap();
+  await pairCourtCard.getByRole('button',{name:'Finish without score',exact:true}).tap();
+  await latePairSheet.getByRole('button',{name:'Confirm',exact:true}).tap();
+  await expect(pairCourtCard).toHaveClass(/available/);
+  await pairCourtCard.getByRole('button',{name:'Call next group',exact:true}).tap();
+  await expect(pairCourtCard.getByRole('group',{name:'Side 1',exact:true}).locator('.team-names strong')).toHaveText(['Quin','Rae']);
+  await expect(pairCourtCard.getByRole('group',{name:'Side 2',exact:true}).locator('.team-names strong')).toHaveText(['Inez','Jay']);
+  await expect(otherCourtCard.getByRole('group',{name:'Side 1',exact:true}).locator('.team-names strong')).toHaveText(['Mia','Noel']);
+  const afterLatePair = await latePairPage.evaluate(key => JSON.parse(localStorage.getItem(key)).state,OFFLINE_KEY);
+  assert.equal(afterLatePair.courts[1].matchId,latePairState.courts[1].matchId);
+  assert.deepEqual(errors,[]);
+  await latePair.close();
+  console.log('PASS a late pair stays together, appears in Up next, and plays with the first two returning players on its court');
 } finally {
   await browser.close();
 }
