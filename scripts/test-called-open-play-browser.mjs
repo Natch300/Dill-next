@@ -207,13 +207,14 @@ try {
   await latePairSheet.getByLabel(/Partner.s name/).fill('Rae');
   await latePairSheet.getByRole('button',{name:'Check in',exact:true}).tap();
   await expect(pairQueue.getByText('Quin & Rae',{exact:true})).toBeVisible();
-  await expect(pairQueue).toContainText('2 more players needed for doubles');
+  const pairingHint = /next stack.+Call selected group.+two volunteers.+Pair vs\. pair/;
+  await expect(pairQueue.locator('.queue-call-status')).toHaveText(pairingHint);
   await expect(pairQueue.getByRole('button',{name:'Call next',exact:true})).toBeDisabled();
 
   await goLatePair('courts');
   const upNext = latePairPage.locator('.queue-panel');
   await expect(upNext).toContainText('Quin & Rae');
-  await expect(upNext).toContainText('2 more players needed for doubles');
+  await expect(upNext.locator('.next-group p')).toHaveText(pairingHint);
   await expect(upNext.getByText('2 waiting',{exact:true})).toBeVisible();
   await expect(upNext.getByRole('link',{name:/View full queue/})).toHaveAttribute('href','#open/queue/'+pairCourt.id);
   await expect(latePairPage.locator('.court-quick-actions').getByRole('button',{name:'Call next group',exact:true})).toBeDisabled();
@@ -224,15 +225,20 @@ try {
   await pairCourtCard.getByRole('button',{name:'Finish without score',exact:true}).tap();
   await latePairSheet.getByRole('button',{name:'Confirm',exact:true}).tap();
   await expect(pairCourtCard).toHaveClass(/available/);
-  await pairCourtCard.getByRole('button',{name:'Call next group',exact:true}).tap();
+  await goLatePair('queue/'+pairCourt.id);
+  for (const name of ['Quin & Rae','Inez','Jay']) {
+    await pairQueue.getByRole('checkbox',{name:`Select ${name}`,exact:true}).check();
+  }
+  await pairQueue.getByRole('button',{name:'Call selected group',exact:true}).tap();
   await expect(pairCourtCard.getByRole('group',{name:'Side 1',exact:true}).locator('.team-names strong')).toHaveText(['Quin','Rae']);
   await expect(pairCourtCard.getByRole('group',{name:'Side 2',exact:true}).locator('.team-names strong')).toHaveText(['Inez','Jay']);
   await expect(otherCourtCard.getByRole('group',{name:'Side 1',exact:true}).locator('.team-names strong')).toHaveText(['Mia','Noel']);
   const afterLatePair = await latePairPage.evaluate(key => JSON.parse(localStorage.getItem(key)).state,OFFLINE_KEY);
   assert.equal(afterLatePair.courts[1].matchId,latePairState.courts[1].matchId);
+  assert.deepEqual(afterLatePair.open.filter(entry=>entry.status==='waiting').map(entry=>entry.name),['Kai','Luz']);
   assert.deepEqual(errors,[]);
   await latePair.close();
-  console.log('PASS a late pair stays together, appears in Up next, and plays with the first two returning players on its court');
+  console.log('PASS a late pair sees its options and can play with two selected players from the next stack');
 } finally {
   await browser.close();
 }

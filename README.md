@@ -57,7 +57,7 @@ With one configured court, Open Play and tournament court check-ins have no play
 
 Older check-ins and the general session QR use **Unassigned**. Use **Change court** to move a waiting player or pair. The court’s own queue only calls its own players. On **Courts**, a free court with an empty queue can also take an unassigned group. Check-in from another phone requires a shared session, a reachable website address, and the Supabase setup below.
 
-A doubles call needs four eligible players from the same queue. A checked-in pair stays together and waits for another pair or two solo players. For games called from the queue, returning players join the back of their original queue. **Up next** shows who is waiting and what the queue needs before it can call a group.
+A doubles call needs four eligible players from the same queue. With a pair waiting, use **Call selected group** to choose that pair and a pair or two solo players from the next stack in the same queue. On a free court, use **Pair vs. pair** to book the waiting pair against two volunteers. For games called from the queue, returning players join the back of their original queue. **Up next** shows who is waiting and what the queue needs before it can call a group.
 
 After an Open Play group is called, choose **Edit teams** on the court card to adjust partners, swap sides, or set the first serving side. The edit applies to that game before scoring starts. Original queue pairs stay together when they rejoin the queue.
 

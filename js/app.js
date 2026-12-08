@@ -453,6 +453,9 @@ function queueCallStatus(waiting,group){
   if(group.length)return 'Group ready. Waiting for an available court.';
   const size=s().settings.openSize;
   const needed=size-waiting.reduce((total,entry)=>total+entry.playerIds.length,0);
+  if(size===4&&needed===2&&waiting.length===1){
+    return 'Select the waiting pair and a pair or two solos from this queue’s next stack, then use Call selected group. For two volunteers, use Pair vs. pair on a free court.';
+  }
   if(needed>0)return `${needed} more ${needed===1?'player':'players'} needed for ${size===4?'doubles':'singles'}. Add or move players into this queue.`;
   return 'No automatic group is ready. Use Mixed skills or select a group manually.';
 }
