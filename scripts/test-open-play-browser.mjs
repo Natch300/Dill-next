@@ -1,6 +1,7 @@
 import {chromium,expect} from '@playwright/test';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
+import {randomBytes} from 'node:crypto';
 import {OFFLINE_KEY} from '../js/offline-state.js';
 import {dispatch} from '../js/engine.js';
 const browser=await chromium.launch({headless:true,channel:'chromium'}),base=process.env.TEST_ORIGIN||'http://localhost:5173';
@@ -9,6 +10,7 @@ const context=await browser.newContext({viewport:{width:1440,height:1000}}),page
 page.on('pageerror',e=>errors.push(e.message));
 const organizer='11111111-1111-4111-8111-111111111111',account='22222222-2222-4222-8222-222222222222';
 const archives=new Map();
+const resultLinks=new Map();
 let shared=null,anonCalls=0,authCalls=0;
 const token=id=>[Buffer.from(JSON.stringify({alg:'HS256',typ:'JWT'})).toString('base64url'),Buffer.from(JSON.stringify({sub:id,role:'authenticated',exp:Math.floor(Date.now()/1000)+3600})).toString('base64url'),'test'].join('.');
 const session=(id,anonymous)=>({access_token:token(id),refresh_token:'test-refresh-'+id,token_type:'bearer',expires_in:3600,expires_at:Math.floor(Date.now()/1000)+3600,user:{id,aud:'authenticated',role:'authenticated',email:anonymous?'':'history@example.test',is_anonymous:anonymous,user_metadata:{},app_metadata:{provider:'email'},created_at:new Date().toISOString()}});
@@ -24,6 +26,15 @@ await context.route('https://*.supabase.co/**',async route=>{
   else if(url.pathname==='/rest/v1/rpc/commit_club'){assert.equal(body.p_expected,shared.version);shared={...shared,payload:body.p_payload,version:shared.version+1};data=shared;}
   else if(url.pathname==='/rest/v1/rpc/create_invite')data={token:'check-in-token-for-test',expires_at:new Date(Date.now()+43200000).toISOString()};
   else if(url.pathname==='/rest/v1/rpc/revoke_invites')data=null;
+  else if(url.pathname==='/rest/v1/rpc/create_player_results_link'){
+    const claims=JSON.parse(Buffer.from(req.headers().authorization.split('.')[1],'base64url').toString());
+    assert.equal(claims.sub,organizer);
+    assert.equal(body.p_club,shared.club_id);
+    assert(shared.payload.players.some(player=>player.id===body.p_player));
+    const linkToken=randomBytes(32).toString('hex');
+    resultLinks.set(linkToken,body.p_player);
+    data={token:linkToken,expires_at:new Date(Date.now()+7*24*60*60*1000).toISOString()};
+  }
   else if(url.pathname==='/rest/v1/event_history'){
     const claims=JSON.parse(Buffer.from(req.headers().authorization.split('.')[1],'base64url').toString());assert.equal(claims.sub,account,'History must use its separate account identity');
     if(req.method()==='POST'){
@@ -72,13 +83,102 @@ try{
   tournamentState=dispatch(tournamentState,'save-result',{matchId:final.id,result:[15,12]});
 
   // Retain a real Open Play result in the shared state to test archive isolation.
-  for(const name of ['Jules','Kai','Mira','Ren']){
+  const ari=tournamentState.players.find(player=>player.name==='Ari');
+  tournamentState=dispatch(tournamentState,'join',{mode:'open',courtId:tournamentState.courts[0].id,playerIds:[ari.id]});
+  for(const name of ['Kai','Mira','Ren']){
     tournamentState=dispatch(tournamentState,'register-and-join',{name,skill:'Intermediate',mode:'open',courtId:tournamentState.courts[0].id});
   }
   tournamentState=dispatch(tournamentState,'call-next',{courtId:tournamentState.courts[0].id,scopeOnly:true});
   tournamentState=dispatch(tournamentState,'save-result',{matchId:tournamentState.courts[0].matchId,result:[11,0]});
   shared={...shared,payload:tournamentState,version:shared.version+1};
   const clubUrl=base+'/club.html?session='+shared.club_id+'&live=1';
+  async function makeResultsQr(hash,playerName){
+    await page.goto(clubUrl+hash);
+    await page.getByRole('button',{name:'Player results QR',exact:true}).click();
+    const sheet=page.getByRole('dialog',{name:'Player results QR',exact:true});
+    await sheet.locator('.picker-trigger').click();
+    await expect(sheet.getByRole('option',{name:/^Taylor$/})).toHaveCount(0);
+    await sheet.getByRole('option',{name:new RegExp('^'+playerName+'(?:$|\\b)')}).click();
+    await sheet.getByRole('button',{name:'Generate results QR',exact:true}).click();
+    await expect(sheet.getByRole('img',{name:'QR code for player results',exact:true})).toHaveAttribute('src',/^data:image\/png;base64,/);
+    const link=new URL(await sheet.getByLabel('Player results link',{exact:true}).inputValue());
+    assert.equal(link.origin,new URL(base).origin);
+    assert.equal(link.search,'');
+    assert.match(link.hash,/^#player-results\/[a-f0-9]{64}$/);
+    await sheet.getByRole('button',{name:'Close dialog',exact:true}).click();
+    return link;
+  }
+  const ariResults=await makeResultsQr('#open/history','Ari');
+  const deeResults=await makeResultsQr('#tournament/winners','Dee');
+  assert.equal(resultLinks.get(ariResults.hash.split('/')[1]),ari.id);
+  assert.equal(resultLinks.get(deeResults.hash.split('/')[1]),tournamentState.players.find(player=>player.name==='Dee').id);
+  const playerContext=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const playerRequests=[];
+  try{
+    await playerContext.route('**/*',async route=>{
+      const request=route.request();
+      const url=new URL(request.url());
+      if(url.origin===new URL(base).origin)return route.continue();
+      playerRequests.push(url.pathname);
+      assert.equal(url.pathname,'/rest/v1/rpc/read_player_results');
+      const playerId=resultLinks.get(request.postDataJSON().p_token);
+      if(!playerId)return route.fulfill({status:400,json:{code:'P0001',message:'This results link is unavailable or has expired.'}});
+      const state=shared.payload;
+      const matches=state.matches.filter(match=>match.status==='final'&&match.sides.some(side=>side.playerIds.includes(playerId)));
+      await route.fulfill({status:200,json:{
+        player_name:state.players.find(player=>player.id===playerId).name,
+        session_title:state.session.title,
+        matches:matches.map(match=>({
+          id:match.id,label:match.label,mode:match.mode,side_a:match.sides[0].name,side_b:match.sides[1].name,
+          score:match.result,finished:match.finished,outcome:match.winner===match.sides.find(side=>side.playerIds.includes(playerId)).id?'Win':'Loss',
+          court_name:state.courts.find(court=>court.id===match.playedCourtId)?.name??null
+        }))
+      }});
+    });
+    const playerPage=await playerContext.newPage();
+    playerPage.on('pageerror',error=>errors.push(error.message));
+    await playerPage.goto(ariResults.href);
+    await expect(playerPage.getByRole('heading',{name:'Ari’s results',exact:true})).toBeVisible();
+    const playerReport=playerPage.locator('[data-player-results]');
+    await expect(playerReport).toContainText(/11\s*[-–]\s*0/);
+    await expect(playerReport).toContainText('Bea');
+    await expect(playerReport).not.toContainText('Taylor');
+    await expect(playerPage.getByRole('link',{name:'Sign in',exact:true})).toHaveCount(0);
+    assert.equal(await playerPage.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    await playerPage.goto(deeResults.href);
+    await expect(playerPage.getByRole('heading',{name:'Dee’s results',exact:true})).toBeVisible();
+    await expect(playerReport).not.toContainText('Kai');
+    await playerPage.goto(base+'/#player-results/'+randomBytes(32).toString('hex'));
+    await expect(playerPage.getByRole('heading',{name:'Results link unavailable',exact:true})).toBeVisible();
+    assert.deepEqual(playerRequests,Array(3).fill('/rest/v1/rpc/read_player_results'));
+  }finally{await playerContext.close();}
+  console.log('PASS organizers share QR links from Open Play and Tournament and phones see only their completed matches without signing in');
+
+  const localResultsContext=await browser.newContext();
+  try{
+    await localResultsContext.route('**/*',route=>{
+      assert.equal(new URL(route.request().url()).origin,new URL(base).origin);
+      return route.continue();
+    });
+    await localResultsContext.addInitScript(({key,state})=>{
+      if(!localStorage.getItem(key))localStorage.setItem(key,JSON.stringify({state,version:1}));
+    },{key:OFFLINE_KEY,state:tournamentState});
+    const localHost=await localResultsContext.newPage();
+    localHost.on('pageerror',error=>errors.push(error.message));
+    await localHost.goto(base+'/club.html?offline=1#open/history');
+    await localHost.getByRole('button',{name:'Player results QR',exact:true}).click();
+    const localSheet=localHost.getByRole('dialog',{name:'Player results QR',exact:true});
+    await localSheet.locator('.picker-trigger').click();
+    await localSheet.getByRole('option',{name:/^Ari\b/}).click();
+    const [preview]=await Promise.all([
+      localResultsContext.waitForEvent('page'),
+      localSheet.getByRole('button',{name:'Preview results',exact:true}).click()
+    ]);
+    await expect(preview.getByRole('heading',{name:'Ari’s results',exact:true})).toBeVisible();
+    assert.match(new URL(preview.url()).hash,/^#player-results\/local\//);
+  }finally{await localResultsContext.close();}
+  console.log('PASS a local results preview works offline in the same browser');
+
   await page.goto(clubUrl+'#tournament/winners');
   await page.getByRole('button',{name:'Save tournament to my history',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Ready to save: Friday Singles Cup',exact:true})).toBeVisible();

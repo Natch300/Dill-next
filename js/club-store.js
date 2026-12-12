@@ -1,5 +1,5 @@
 import {config} from '../config.js';
-import {isLiveMode,isLocalhost} from './runtime-mode.js';
+import {isConnectionError,isLiveMode,isLocalhost} from './runtime-mode.js';
 import {OFFLINE_KEY,LEGACY_KEY,emptyOfflineState,migrateOfflineState} from './offline-state.js';
 import {emptyState,dispatch,modes,retireLegacyModes,normalizeTournamentStatus,openPlayUsesCourt,tournamentUsesCourt} from './engine.js';
 import {courtCheckIn} from './court-queues.js';
@@ -14,8 +14,9 @@ function inviteScope(record){
   return {courtId:record.court_id,mode:record.play_mode,eventId:record.event_id??null};
 }
 
-function verifyCourtScope(state,scope,sessionId){
-  if(sessionId&&sessionId!==state.session.id)throw new Error('This court check-in link has expired. Ask the organizer for a current code.');
+function verifyLocalInvite(state,scope,sessionId){
+  if(sessionId&&sessionId!==state.session.id)throw new Error('This check-in link has expired. Ask the organizer for a current code.');
+  if(!scope)return;
   if(!state.courts.some(court=>court.id===scope.courtId))throw new Error('This court check-in link has expired. The court is no longer in this session.');
   const allowed=scope.mode==='tournament'
     ?scope.eventId===state.tournament?.id&&tournamentUsesCourt(state,scope.courtId)
@@ -93,7 +94,7 @@ export class ClubStore extends EventTarget{
       const saved=JSON.parse(localStorage.getItem(this.storageKey)||'null');
       if(!saved)throw new Error('Club not found in this browser.');
       const state=normalizeTournamentStatus(retireLegacyModes(saved.state));
-      if(this.courtScope)verifyCourtScope(state,this.courtScope,this.inviteSessionId);
+      verifyLocalInvite(state,this.courtScope,this.inviteSessionId);
       this.state=state;
       const shared=!this.preferLocal&&this.sharedSessionUrl(state);
       if(shared){location.replace(shared);return;}
@@ -257,7 +258,7 @@ export class ClubStore extends EventTarget{
       let state=normalizeTournamentStatus(retireLegacyModes(saved.state));
       const scope=this.courtScope;
       const mode=scope?.mode??'open';
-      if(scope)verifyCourtScope(state,scope,this.inviteSessionId);
+      verifyLocalInvite(state,scope,this.inviteSessionId);
       const entry=scope
         ?courtCheckIn(state,mode,scope.courtId,this.userId)
         :state.open.find(row=>row.playerIds.includes(this.userId));
@@ -307,16 +308,16 @@ export class ClubStore extends EventTarget{
         ?this.rpc('create_court_invite',{p_club:this.clubId,p_court:scope.courtId,p_mode:scope.mode,p_hours:hours})
         :this.rpc('create_invite',{p_club:this.clubId,p_role:role,p_hours:hours});
     }
-    const invite={token:crypto.randomUUID()+crypto.randomUUID(),club_id:this.clubId,role,expires_at:Date.now()+hours*3600000,revoked:false};
+    const book=JSON.parse(localStorage.getItem(this.storageKey)||'null')?.state;
+    if(!book)throw new Error('Club not found in this browser.');
+    const invite={token:crypto.randomUUID()+crypto.randomUUID(),club_id:this.clubId,role,expires_at:Date.now()+hours*3600000,revoked:false,session_id:book.session.id};
     if(scope){
-      const book=JSON.parse(localStorage.getItem(this.storageKey)||'null')?.state;
-      if(!book)throw new Error('Club not found in this browser.');
       const court=book.courts.find(item=>item.id===scope.courtId);
       if(!court||court.status==='closed')throw new Error('Open this court before creating a check-in code.');
       const eventId=scope.mode==='tournament'?book.tournament?.id:null;
       if(scope.mode==='tournament'&&!eventId)throw new Error('Create a tournament before creating its check-in code.');
-      verifyCourtScope(normalizeTournamentStatus(book),{...scope,eventId});
-      Object.assign(invite,{court_id:scope.courtId,play_mode:scope.mode,event_id:eventId,session_id:book.session.id});
+      verifyLocalInvite(normalizeTournamentStatus(book),{...scope,eventId});
+      Object.assign(invite,{court_id:scope.courtId,play_mode:scope.mode,event_id:eventId});
     }
     const save=()=>{
       const all=JSON.parse(localStorage.getItem(INVITES)||'[]');
@@ -328,13 +329,27 @@ export class ClubStore extends EventTarget{
     return {token,expires_at:new Date(invite.expires_at).toISOString(),court_id,play_mode,event_id};
   }
   async revokeInvites(){if(this.role!=='organizer')throw new Error('Club management access required.');if(this.live)return this.rpc('revoke_invites',{p_club:this.clubId});const save=()=>{const all=JSON.parse(localStorage.getItem(INVITES)||'[]');all.filter(i=>i.club_id===this.clubId).forEach(i=>i.revoked=true);localStorage.setItem(INVITES,JSON.stringify(all));};if(navigator.locks)await navigator.locks.request(INVITES,save);else save();}
+  async createPlayerResultsLink(playerId){
+    if(!this.live||this.role!=='organizer')throw new Error('Open the shared session as its organizer to generate a results QR.');
+    try{
+      return await this.rpc('create_player_results_link',{p_club:this.clubId,p_player:playerId});
+    }catch(error){
+      if(/could not find the function/i.test(error.message))throw new Error('Player results QR needs migration 013 in Supabase.');
+      throw error;
+    }
+  }
   async enableSharing(scope){
     if(this.live)return;
+    if(!navigator.onLine)throw new Error('Connect to the internet to enable phone check-in.');
     if(this.pending)throw new Error('Wait for the current save to finish.');
     const {createClient}=await import('../vendor/supabase.js');
     const client=createClient(config.supabaseUrl,config.supabaseKey,{auth:{storageKey:'dill-next-play-auth'}});
     const {data:{session},error:sessionError}=await client.auth.getSession();if(sessionError)throw sessionError;
-    if(!session){const {error}=await client.auth.signInAnonymously();if(error)throw new Error('Phone check-in is not available yet. The site administrator needs to enable anonymous sessions in Supabase. You can still add players on this device.');}
+    if(!session){
+      const {error}=await client.auth.signInAnonymously();
+      if(error?.code==='anonymous_provider_disabled')throw new Error('Phone check-in is not available yet. The site administrator needs to enable anonymous sessions in Supabase. You can still add players on this device.');
+      if(error)throw error;
+    }
     // Serialize local writes while copying: a second tab cannot join halfway through this snapshot.
     const share=async()=>{
       const saved=JSON.parse(localStorage.getItem(this.storageKey));
@@ -342,6 +357,7 @@ export class ClubStore extends EventTarget{
       let url=localStorage.getItem(shareKey);
       if(!url){
         const {data,error}=await client.rpc('start_open_play',{p_payload:normalizeTournamentStatus(retireLegacyModes(saved.state))});
+        if(isConnectionError(error))throw error;
         if(error)throw new Error('Could not enable phone check-in: '+error.message);
         url=`club.html?session=${data.club_id}&live=1#open/queue`;
         localStorage.setItem(shareKey,url);
@@ -351,6 +367,9 @@ export class ClubStore extends EventTarget{
       if(scope?.scoreMatchId){
         redirect.searchParams.set('shareScore',scope.scoreMatchId);
         redirect.hash='open/courts';
+      }else if(scope?.results){
+        redirect.searchParams.set('shareResults','1');
+        redirect.hash=location.hash==='#tournament/winners'?'tournament/winners':'open/history';
       }else{
         redirect.searchParams.set('share','1');
       }

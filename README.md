@@ -115,6 +115,8 @@ Scoring settings affect games that have not started. Started and completed games
 
 ## Optional phone QR check-in
 
+On localhost, open **Check-in QR** or a **Court QR**, then choose **Generate local QR → Open check-in in new tab**. The preview updates your local queue without internet. For players checking in from other phones, use the HTTPS deployment and enable phone check-in there.
+
 **Check-in QR > Enable phone check-in** explicitly copies the current session to Supabase and creates a temporary anonymous organizer identity in this browser. It does not require a sign-in form, owner pass or membership approval.
 
 - Player check-in and read-only display links are separate, revocable and valid for 12 hours.
@@ -126,7 +128,11 @@ Scoring settings affect games that have not started. Started and completed games
 
 ## Optional account history
 
+From **Open Play → Results** or **Tournament → Winners**, choose **Player results QR** and select a player. In a shared session, you can generate a phone QR for that player’s completed games, scores, and outcomes. The link works without an account for seven days. Generating another QR for the same player replaces their previous link. On localhost or with a local session, **Preview results** opens the player report in the same browser. Online results links require migration 013.
+
 **Save event to my history** stages a snapshot locally. Sign in only to keep it across devices, then confirm and save. Saving the same event again updates its snapshot. Saved events are read-only and show players and completed-game results.
+
+Account sign-in and saved event history require internet. Choose **Keep playing locally** to return to the workspace while you’re offline.
 
 Signing in alone never uploads a session. History sign-out does not sign out the organizer. Account-specific row-level security protects history; anonymous play identities cannot access it. A failed upload leaves the pending snapshot on the device.
 
@@ -147,6 +153,7 @@ No SQL is needed for one-device play. For shared check-in and history:
    - `supabase/migrations/010_direct_pair_matches.sql`
    - `supabase/migrations/011_remove_court_limit.sql`
    - `supabase/migrations/012_single_court_capacity.sql`
+   - `supabase/migrations/013_player_result_links.sql`
 2. If the project already has migrations, apply the outstanding files in order. **007** retires Social Mixer and Challenge Court from shared sessions. It disables their QR codes, clears their queues, and frees courts from unfinished games while keeping completed match records. The seed files are optional.
 3. Enable **Anonymous Sign-Ins** in Authentication for temporary organizers and QR guests. Enable Email/Password for optional history accounts.
 4. Configure Auth site and allowed redirect URLs for your Vercel URL and `http://localhost:5173`. Email confirmation follows project settings.

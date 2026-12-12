@@ -2,12 +2,14 @@
 import {EventHistory, HISTORY_DRAFT} from './event-history.js';
 import {smoothLandingScroll, startLandingMotion, stopLandingMotion} from './landing-motion.js';
 import {formats, tournamentPodium, tournamentStage, tournamentStatus} from './tournament.js';
-import {isLocalhost, LOCAL_PLAY_URL} from './runtime-mode.js';
+import {isConnectionError, isLocalhost, LOCAL_PLAY_URL} from './runtime-mode.js';
 
 const main = document.querySelector('#main');
 const header = document.querySelector('#portal-header');
 const footer = document.querySelector('#portal-footer');
 let historyStore, notice = '', renderId = 0;
+const accountConnectionMessage = 'Couldn’t reach account services. Connect to the internet to sign in or keep playing locally.';
+const localPlayLink = label => `<a class="btn secondary" href="${LOCAL_PLAY_URL}">${label}</a>`;
 
 function sharedPlayUrl() {
   const saved = localStorage.getItem('dill-next-active-play') || '';
@@ -39,7 +41,13 @@ function modeTiles() {
     </a>`).join('');
 }
 
-function chrome() {
+function chrome(playerResults = false) {
+  footer.hidden = playerResults;
+  if (playerResults) {
+    header.innerHTML = `<div class="portal-frame portal-nav">${brand()}</div>`;
+    footer.innerHTML = '';
+    return;
+  }
   const shared = playOnDevice() && navigator.onLine ? sharedPlayUrl() : '';
   header.innerHTML = `
     <div class="portal-frame portal-nav">
@@ -236,7 +244,6 @@ function authView(signup) {
         ${brandMark()}
         <h1>Keep your game history.</h1>
         <p>Save players and results to revisit on any device.</p>
-        ${startLink('Keep playing', 'secondary')}
       </div>
       <form id="auth-form" class="panel auth-card">
         ${tabs}
@@ -248,6 +255,7 @@ function authView(signup) {
         <input name="signup" type="hidden" value="${signup}">
         <p class="form-error" role="alert"></p>
         <button class="btn primary full" type="submit">${signup ? 'Create history account' : 'Sign in'} ${arrow}</button>
+        <div class="archive-actions"><span class="muted">Account access requires internet.</span>${localPlayLink('Keep playing locally')}</div>
       </form>
     </section>`;
 }
@@ -369,6 +377,72 @@ function eventView(detail) {
     </div>`;
 }
 
+function playerMatchResult(match) {
+  const [sideA, sideB] = [match.side_a || 'Side A', match.side_b || 'Side B'];
+  const mode = match.mode === 'tournament' ? 'Tournament' : 'Open Play';
+  const context = [mode, match.label, match.court_name].filter(Boolean).map(escape).join(' · ');
+  const outcome = ['Win', 'Loss', 'Unscored'].includes(match.outcome) ? match.outcome : 'Unscored';
+  const score = Array.isArray(match.score) && match.score.length === 2 ? match.score : null;
+  return `<article class="player-match-result">
+    <div class="player-match-details">
+      <p class="player-match-context">${context}</p>
+      <h3>${escape(sideA)} <span>vs</span> ${escape(sideB)}</h3>
+      ${match.finished ? `<time datetime="${escape(match.finished)}">${escape(dateLabel(match.finished))}</time>` : ''}
+    </div>
+    <div class="player-match-score">
+      ${score ? `<strong aria-label="${escape(`${sideA} ${score[0]}, ${sideB} ${score[1]}`)}">${escape(score.join('–'))}</strong>` : ''}
+      <span class="player-match-outcome" data-outcome="${outcome.toLowerCase()}">${outcome}</span>
+    </div>
+  </article>`;
+}
+
+function playerResultsView(report) {
+  const games = report.matches ?? [];
+  return `<div class="portal-frame archive-layout player-results-layout" data-player-results>
+    <section class="archive-title">
+      <div><span class="archive-icon">${icon('trophy')}</span><h1>${escape(report.player_name)}’s results</h1>
+        <p>${escape(report.session_title)}</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="player-games-heading">
+      <h2 id="player-games-heading">Completed games <span class="count">${games.length}</span></h2>
+      <div class="player-results-list">${games.map(playerMatchResult).join('') || '<p>No completed games yet.</p>'}</div>
+    </section>
+  </div>`;
+}
+
+function playerResultsMessage(title, message, {retry = false, loading = false} = {}) {
+  return `<div class="portal-frame archive-layout player-results-layout" data-player-results>
+    <section class="panel archive-empty" ${loading ? 'role="status"' : ''}>
+      <h1>${title}</h1>
+      ${message ? `<p>${message}</p>` : ''}
+      ${retry ? '<button class="btn secondary" type="button" data-action="retry-player-results">Try again</button>' : ''}
+    </section>
+  </div>`;
+}
+
+async function renderPlayerResults(token, {generation, focus, local}) {
+  const unavailable = () => playerResultsMessage('Results link unavailable', 'Ask the organizer for a current results QR.');
+  const reconnect = () => playerResultsMessage('Connect to see your results', 'Check your internet connection and try again.', {retry: true});
+  if (!token) {
+    main.innerHTML = unavailable();
+  } else if (!local && !navigator.onLine) {
+    main.innerHTML = reconnect();
+  } else {
+    main.innerHTML = playerResultsMessage('Loading player results…', '', {loading: true});
+    try {
+      const {readPlayerResults} = await import('./player-results.js');
+      const report = await readPlayerResults(token, {local});
+      if (generation !== renderId) return;
+      main.innerHTML = report ? playerResultsView(report) : unavailable();
+    } catch (error) {
+      if (generation !== renderId) return;
+      main.innerHTML = !local && isConnectionError(error) ? reconnect() : unavailable();
+    }
+  }
+  if (focus) main.focus({preventScroll: true});
+}
+
 function focusSection(route, {smooth = false} = {}) {
   const section = document.getElementById(route);
   if (!section) return;
@@ -378,12 +452,28 @@ function focusSection(route, {smooth = false} = {}) {
   if (!smooth || !smoothLandingScroll(section)) section.scrollIntoView();
 }
 
+function accountOfflineView(route){
+  const signingIn=route==='signin'||route==='signup';
+  return `<div class="portal-frame archive-layout"><section class="panel archive-empty" data-account-offline>
+    <h1>${signingIn?'Sign in requires internet':'Event history requires internet'}</h1>
+    <p>Connect to access your account. You can run your session on this device without signing in.</p>
+    ${pending()?'<p>Your event is ready to save when you reconnect.</p>':''}
+    <div class="archive-actions">${localPlayLink('Keep playing locally')}</div>
+  </section></div>`;
+}
+
 async function render({focus = false} = {}) {
   const generation = ++renderId;
-  const [route, id] = (location.hash.slice(1) || 'home').split('/');
-  chrome();
+  const [route, id, localToken] = (location.hash.slice(1) || 'home').split('/');
+  chrome(route === 'player-results');
   main.className = 'portal-main';
 
+  if (route === 'player-results') {
+    stopLandingMotion();
+    const local = id === 'local';
+    await renderPlayerResults(local ? localToken : id, {generation, focus, local});
+    return;
+  }
   if (!['history', 'signin', 'signup', 'event'].includes(route)) {
     if (!main.querySelector('.public-hero')) main.innerHTML = landing();
     startLandingMotion(main, {intro:route === 'home'});
@@ -392,6 +482,11 @@ async function render({focus = false} = {}) {
     return;
   }
   stopLandingMotion();
+  if(!navigator.onLine){
+    main.innerHTML=accountOfflineView(route);
+    if(focus)main.focus({preventScroll:true});
+    return;
+  }
   if (route === 'signin' || route === 'signup') {
     main.innerHTML = authView(route === 'signup');
     if (focus) main.focus({preventScroll: true});
@@ -408,7 +503,8 @@ async function render({focus = false} = {}) {
     if (focus && document.activeElement === document.body) main.focus({preventScroll: true});
   } catch (error) {
     if (generation !== renderId) return;
-    main.innerHTML = `<div class="portal-frame archive-layout"><section class="panel archive-empty"><h1>History is unavailable right now.</h1><p>Your current session and pending snapshot are still on this device.</p><div class="archive-actions"><a class="btn secondary" href="#signin">Sign in</a> ${startLink()}</div><p class="form-error" role="alert">${escape(error.message)}</p></section></div>`;
+    const message=isConnectionError(error)?accountConnectionMessage:error.message;
+    main.innerHTML = `<div class="portal-frame archive-layout"><section class="panel archive-empty"><h1>History is unavailable right now.</h1><p>Your current session and pending snapshot are still on this device.</p><div class="archive-actions"><a class="btn quiet" href="#signin">Sign in</a> ${localPlayLink('Keep playing locally')}</div><p class="form-error" role="alert">${escape(message)}</p></section></div>`;
   }
 }
 
@@ -420,7 +516,7 @@ function showError(error, source = main) {
     alert.setAttribute('role', 'alert');
     source.prepend(alert);
   }
-  alert.textContent = error.message;
+  alert.textContent = isConnectionError(error)?accountConnectionMessage:error.message;
 }
 
 document.addEventListener('submit', async event => {
@@ -431,6 +527,7 @@ document.addEventListener('submit', async event => {
   const button = form.querySelector('[type="submit"]');
   button.disabled = true;
   try {
+    if(!navigator.onLine)throw new Error(accountConnectionMessage);
     historyStore ||= await new EventHistory().init();
     if (form.id === 'auth-form') {
       const result = await historyStore.signIn({...data, signup: data.signup === 'true'});
@@ -452,6 +549,10 @@ document.addEventListener('submit', async event => {
 });
 
 document.addEventListener('click', async event => {
+  if (event.target.closest('[data-action="retry-player-results"]')) {
+    await render({focus: true});
+    return;
+  }
   const button = event.target.closest('[data-action="logout"]');
   if (!button) return;
   button.disabled = true;
@@ -470,6 +571,11 @@ document.addEventListener('click', event => {
   if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   const anchor = event.target.closest('a[href^="#"]');
   const section = anchor?.hash.slice(1);
+  if (section === 'main' && main.querySelector('[data-player-results]')) {
+    event.preventDefault();
+    main.focus();
+    return;
+  }
   if (!['story', 'how', 'faq'].includes(section) || !main.querySelector('.public-hero')) return;
   event.preventDefault();
   if (location.hash !== anchor.hash) history.pushState(null, '', anchor.hash);
@@ -480,6 +586,9 @@ window.addEventListener('hashchange', () => {
   if (location.hash === '#main') return;
   if (!['#story', '#how', '#faq'].includes(location.hash)) window.scrollTo(0, 0);
   render({focus: true});
+});
+window.addEventListener('online', () => {
+  if(main.querySelector('[data-account-offline], [data-action="retry-player-results"]'))render();
 });
 window.addEventListener('pagehide', stopLandingMotion);
 window.addEventListener('pageshow', event => {

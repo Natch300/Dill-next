@@ -1043,5 +1043,86 @@ await check('one-court QR check-ins exceed 16 and adding a second court restores
   await rpc('guest_action',[open.token,'join',checkIn]);
   assert.equal((await rpc('read_board',[open.token])).court_count,1);
 });
+await db.exec('reset role');
+await db.exec(await readFile('supabase/migrations/013_player_result_links.sql','utf8'));
+await check('player results links expose only that player’s completed matches and expire', async () => {
+  let gameState = dispatch(emptyState(), 'settings', {sessionTitle:'Test tournament day'});
+  for (const name of ['Alex', 'Alex', 'Casey', 'Devon', 'Ellis', 'Fabian', 'Waiting player']) {
+    gameState = dispatch(gameState, 'add-player', {name, skill:'Intermediate'});
+  }
+  const [alex, otherAlex, casey, devon, ellis, fabian, waiting] = gameState.players.map(player => player.id);
+  const courtId = gameState.courts[0].id;
+  function callPair(sides) {
+    gameState = dispatch(gameState, 'book-pair-match', {courtId, sides});
+    return gameState.courts[0].matchId;
+  }
+  const openMatch = callPair([[casey, devon], [alex, ellis]]);
+  gameState = dispatch(gameState, 'save-result', {matchId:openMatch, result:[7, 11]});
+  const otherMatch = callPair([[otherAlex, casey], [devon, ellis]]);
+  gameState = dispatch(gameState, 'save-result', {matchId:otherMatch, result:[11, 2]});
+  const unscored = callPair([[alex, ellis], [casey, devon]]);
+  gameState = dispatch(gameState, 'save-result', {matchId:unscored, withoutScore:true});
+  gameState = dispatch(gameState, 'new-tournament', {name:'Finished cup', division:'Open singles'});
+  for (const id of [alex, casey]) gameState = dispatch(gameState, 'register-entrant', {playerIds:[id]});
+  gameState = dispatch(gameState, 'generate-tournament');
+  const final = gameState.matches.at(-1);
+  const finalScore = final.sides[0].playerIds.includes(alex) ? [4, 11] : [11, 4];
+  gameState = dispatch(gameState, 'save-result', {matchId:final.id, result:finalScore});
+  gameState = dispatch(gameState, 'new-tournament', {name:'New cup', division:'Open singles', confirm:true});
+  const activeMatch = callPair([[alex, fabian], [casey, devon]]);
+
+  await as(org);
+  const shared = await rpc('start_open_play', [gameState]);
+  const createLink = playerId => rpc('create_player_results_link', [shared.club_id, playerId]);
+  const readResults = token => rpc('read_player_results', [token]);
+  await assert.rejects(createLink(waiting), /completed game/);
+  await assert.rejects(createLink(crypto.randomUUID()), /registered player/);
+  await as(stranger);
+  await assert.rejects(createLink(alex), /Organizer access required/);
+  await as(org);
+  const link = await createLink(alex);
+  assert.match(link.token, /^[0-9a-f]{64}$/);
+  const duration = Date.parse(link.expires_at) - Date.now();
+  assert(duration > 6 * 86400000 && duration <= 7 * 86400000);
+  assert.deepEqual(Object.keys(link).sort(), ['expires_at', 'token']);
+  await assert.rejects(db.query('select * from public.player_result_links'), /permission denied/);
+
+  await as(null, 'anon');
+  await assert.rejects(createLink(alex), /permission denied/);
+  await assert.rejects(readResults('bad-link'), /expired or is unavailable/);
+  await assert.rejects(readResults('0'.repeat(64)), /expired or is unavailable/);
+  const report = await readResults(link.token);
+  assert.deepEqual(Object.keys(report).sort(), ['matches', 'player_name', 'session_title']);
+  assert.equal(report.player_name, 'Alex');
+  assert.equal(report.session_title, 'Test tournament day');
+  assert.deepEqual(report.matches.map(match => match.id).sort(), [openMatch, unscored, final.id].sort());
+  const openResult = report.matches.find(match => match.id === openMatch);
+  assert.deepEqual(Object.keys(openResult).sort(), ['court_name', 'finished', 'id', 'label', 'mode', 'outcome', 'score', 'side_a', 'side_b']);
+  assert.deepEqual(openResult.score, [7, 11]);
+  assert.equal(openResult.court_name, 'Court 1');
+  assert.equal(openResult.side_a, 'Casey & Devon');
+  assert.equal(openResult.side_b, 'Alex & Ellis');
+  assert.equal(openResult.outcome, 'Win');
+  assert.equal(report.matches.find(match => match.id === final.id).outcome, 'Loss');
+  assert.equal(report.matches.find(match => match.id === unscored).score, null);
+  assert.equal(report.matches.find(match => match.id === unscored).outcome, 'Unscored');
+  assert(!JSON.stringify(report).includes(alex));
+
+  await as(org);
+  const finished = dispatch(gameState, 'save-result', {matchId:activeMatch, result:[11, 5]});
+  await rpc('commit_club', [shared.club_id, shared.version, finished, 'save-result']);
+  const replacement = await createLink(alex);
+  await as(null, 'anon');
+  await assert.rejects(readResults(link.token), /expired or is unavailable/);
+  assert((await readResults(replacement.token)).matches.some(match => match.id === activeMatch));
+
+  await db.exec('reset role');
+  const {rows} = await db.query('select token_hash from public.player_result_links where club_id=$1', [shared.club_id]);
+  assert.equal(rows.length, 1);
+  assert.notEqual(rows[0].token_hash, replacement.token);
+  await db.query("update public.player_result_links set expires_at=now()-interval '1 second' where club_id=$1", [shared.club_id]);
+  await as(null, 'anon');
+  await assert.rejects(readResults(replacement.token), /expired or is unavailable/);
+});
 console.log(`${passed} database checks passed against PostgreSQL (PGlite). Remote Supabase was not modified.`);
 await db.close();

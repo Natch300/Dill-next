@@ -6,7 +6,8 @@ import { COURT_CAPACITY, courtCapacity, courtPlayerIds, courtCheckIn } from './c
 import { formats, divisions, standings, tournamentRules, hasPlayoffs, supportsThirdPlace, tournamentStage, tournamentTarget, tournamentPodium } from './tournament.js';
 import { scoreCall, serviceCourt, gamePoint } from './scoring.js';
 import { escapeHTML as esc, icon, brandMark, button as btn, picker, field, stepper, initials, formatDate, contrastText, setupComponents } from './components.js';
-import { LOCAL_PLAY_URL } from './runtime-mode.js';
+import { LOCAL_PLAY_URL, isConnectionError, isLocalhost } from './runtime-mode.js';
+import { playersWithResults, previewPlayerResults } from './player-results.js';
 
 const store = new ClubStore();
 const main = document.querySelector('#main'), dialog = document.querySelector('#sheet');
@@ -632,7 +633,10 @@ document.addEventListener('keydown',event=>{
 });
 function historyView() {
   const games=s().matches.filter(m=>m.mode==='open'&&m.status==='final').reverse();
-  return `<section class="panel session-results"><div class="section-title"><h2>Session results</h2><span class="muted">${games.length} completed games</span></div><div class="history-actions">${btn('Save event to my history','save-history','','secondary')}<a class="btn quiet" href="./#history">View saved events</a><p class="muted">Current results stay on this device. Sign in only to save an event across devices.</p></div>${games.length?`<div class="results-list">${games.map(m=>`<article class="result-row"><div><strong>${esc(m.sides[0].name)}</strong><span class="muted"> vs </span><strong>${esc(m.sides[1].name)}</strong><small>${formatDate(m.finished)}</small></div><span class="result-score">${m.result?m.result.join(' – '):'Unscored'}</span>${badge('final')}</article>`).join('')}</div>`:empty('The first result is waiting.','Completed games will be saved here.')}</section>`;
+  return `<section class="panel session-results"><div class="section-title"><h2>Session results</h2><span class="muted">${games.length} completed games</span></div><div class="history-actions">${playerResultsButton()}${btn('Save event to my history','save-history','','secondary')}<a class="btn quiet" href="./#history">View saved events</a><p class="muted">Sign in to save a private event snapshot across devices.</p></div>${games.length?`<div class="results-list">${games.map(m=>`<article class="result-row"><div><strong>${esc(m.sides[0].name)}</strong><span class="muted"> vs </span><strong>${esc(m.sides[1].name)}</strong><small>${formatDate(m.finished)}</small></div><span class="result-score">${m.result?m.result.join(' – '):'Unscored'}</span>${badge('final')}</article>`).join('')}</div>`:empty('The first result is waiting.','Completed games will be saved here.')}</section>`;
+}
+function playerResultsButton(){
+  return playersWithResults(s()).length?btn(icon('qr')+' Player results QR','player-results','','secondary'):'';
 }
 const podiumLabels = {1:'Champion',2:'Runner-up',3:'Third place'};
 function podiumNames(row){
@@ -683,10 +687,12 @@ function previousTournamentsView(){
 }
 function tournamentWinnersView(tournament){
   const podium=tournamentPodium(tournament,s().matches);
+  const resultsButton=tournament?playerResultsButton():'';
   const detail=tournament?.status==='registration'?'Generate the matches to begin the tournament.':tournament?'The podium appears when all required results are saved.':'Create a tournament to get started.';
   const action=tournament?'<a class="btn secondary" href="#tournament/matches">View matches</a>':btn('Create tournament','new-event','','primary');
   return `<div class="tournament-winners">
     <div class="section-title"><h2>Winners</h2>${tournament?saveTournamentButton(tournament):''}</div>
+    ${resultsButton?`<div class="history-actions">${resultsButton}</div>`:''}
     ${podium.length?tournamentPodiumView(tournament,podium):`<section class="panel">${empty('Results pending',detail,action)}</section>`}
     ${previousTournamentsView()}
   </div>`;
@@ -1474,11 +1480,17 @@ async function shareStaffScoreSheet(id){
   const match=s().matches.find(game=>game.id===id);
   const court=s().courts.find(item=>item.id===match?.courtId&&item.matchId===id);
   if(!court||match.mode!=='open')throw new Error('Call an Open Play group before sharing its score.');
+  const localPreview=!store.live&&(store.preferLocal||!navigator.onLine);
+  const attrs=`data-score-match="${match.id}"`;
   openSheet(`Staff scoring · ${esc(court.name)}`,`<div class="sheet-form">
+    ${localPreview?`<p>Score this game on the organizer’s device. A staff link for another device requires a shared online session.</p>
+      ${navigator.onLine?'<p class="muted">Enabling phone check-in copies this session’s player names and results online.</p>':''}
+      <div class="share-options">${btn('Score on this device','score',`data-id="${match.id}"`,'primary full')}
+      ${navigator.onLine?btn('Enable phone check-in','enable-sharing',attrs,'secondary full'):''}</div>`:`
     <p>Staff can score this game from a phone. This link covers only the current matchup and closes when the game ends or is released.</p>
     ${store.live?'<div id="staff-qr-result" aria-live="polite"><p>Preparing scoring link…</p></div>':`
       <p>Enable phone check-in to connect the staff phone to this session.</p>
-      ${btn('Enable phone check-in','enable-sharing',`data-score-match="${match.id}"`,'primary full')}`}
+      ${btn('Enable phone check-in','enable-sharing',attrs,'primary full')}`}`}
     <p class="form-error" role="alert"></p>
   </div>`);
   if(store.live){
@@ -1494,6 +1506,7 @@ async function shareStaffScoreSheet(id){
 async function renderStaffInvite(id,result,replace=false){
   let invite=staffInvites.get(id);
   if(replace||!invite||Date.parse(invite.expires_at)<=Date.now()){
+    if(!navigator.onLine)throw new Error('Connect to the internet to create a staff scoring link.');
     invite=await store.staffScoringInvite(id);
     staffInvites.set(id,invite);
   }
@@ -1508,10 +1521,20 @@ async function renderStaffInvite(id,result,replace=false){
     <input id="staff-scoring-link" readonly value="${esc(url.href)}">
     <div class="qr-actions">${btn('Copy scoring link','copy-staff-score','','primary')}${btn('Revoke scoring link','revoke-staff-score',`data-id="${id}"`,'secondary')}</div>
     <small>Expires ${formatDate(invite.expires_at)} PHT.</small>
-    ${['localhost','127.0.0.1'].includes(location.hostname)?'<p class="callout">Use the hosted website to open this link on a second phone.</p>':''}
+    ${isLocalhost(location.hostname)?'<p class="callout">Use the hosted website to open this link on a second phone.</p>':''}
   </div>`;
 }
+function localCheckInActions(attrs=''){
+  return `<p>Open the check-in preview in a new tab to add players to this browser’s queue. Phone check-in requires a shared online session at an address phones can reach.</p>
+    ${navigator.onLine?'<p class="muted">Enabling phone check-in copies this session’s player names and results online.</p>':''}
+    <div class="share-options">
+      ${btn(icon('qr')+' Generate local QR','create-invite',`${attrs} data-role="guest"`,'primary full')}
+      ${navigator.onLine?btn('Enable phone check-in','enable-sharing',attrs,'secondary full'):''}
+    </div>
+    <div id="share-result" aria-live="polite"></div>`;
+}
 async function shareSheet(scope=null){
+  const localPreview=!store.live&&(store.preferLocal||!navigator.onLine);
   if(scope?.courtId){
     const court=s().courts.find(item=>item.id===scope.courtId);
     if(!court||court.status==='closed')throw new Error('Open this court before sharing check-in.');
@@ -1524,14 +1547,32 @@ async function shareSheet(scope=null){
         ${btn(icon('qr')+' Generate court QR','create-invite',`${attrs} data-role="guest"`,'primary full')}
         <div id="share-result" aria-live="polite"></div>
         <p class="muted">The link expires after 12 hours. Both devices need internet.</p>
-        ${['localhost','127.0.0.1'].includes(location.hostname)?'<p class="callout">Use the hosted website to share this code with another phone. Localhost only reaches this device.</p>':''}`
+        ${isLocalhost(location.hostname)?'<p class="callout">Use the hosted website to share this code with another phone. Localhost only reaches this device.</p>':''}`
+        :localPreview?localCheckInActions(attrs)
         :`<p>Enable phone check-in to share this court’s queue online. You can keep adding players manually on this device.</p>
           ${btn('Enable phone check-in','enable-sharing',attrs,'primary full')}`}
       <p class="form-error" role="alert"></p>
     </div>`);
     return;
   }
-  openSheet('Player check-in',`<div class="sheet-form">${store.live?`<p>Players scan this QR and enter their name, skill level, and optional partner. No account or membership approval. You control the queue, teams, courts, and scores.</p><div class="share-options">${btn(icon('qr')+' Player check-in','create-invite','data-role="guest"','primary full')}${btn(icon('monitor')+' Read-only court display','create-invite','data-role="display"','secondary full')}</div><div id="share-result"></div><p class="muted">All devices need internet. Links expire after 12 hours.</p>${['localhost','127.0.0.1'].includes(location.hostname)?'<p class="callout">A phone cannot reach this computer through a localhost link. Open your deployed website or a reachable network address before sharing its QR.</p>':''}${btn('Revoke check-in and display links','revoke-invites','','quiet')}`:`<p>Your current session runs on this device. You can add players manually and run the games without an account.</p><h3>Let players check in on their phones</h3><p>Enabling phone check-in copies this session, including player names and results, to a shared online session. Players with its link can see the session board and check themselves in. Only this organizer browser can manage it.</p><p class="muted">Internet is needed on every device. No sign-in form or membership is required. Keep this browser's site data to retain organizer access.</p>${btn('Enable phone check-in','enable-sharing','','primary full')}` }<p class="form-error" role="alert"></p></div>`);
+  openSheet('Player check-in',`<div class="sheet-form">
+    ${store.live?`<p>Players scan this QR and enter their name, skill level, and optional partner. No account or membership approval. You control the queue, teams, courts, and scores.</p>
+      <div class="share-options">
+        ${btn(icon('qr')+' Player check-in','create-invite','data-role="guest"','primary full')}
+        ${btn(icon('monitor')+' Read-only court display','create-invite','data-role="display"','secondary full')}
+      </div>
+      <div id="share-result" aria-live="polite"></div>
+      <p class="muted">All devices need internet. Links expire after 12 hours.</p>
+      ${isLocalhost(location.hostname)?'<p class="callout">Use the hosted website to share this code with another phone. Localhost only reaches this device.</p>':''}
+      ${btn('Revoke check-in and display links','revoke-invites','','quiet')}`
+    :localPreview?localCheckInActions()
+    :`<p>Your current session runs on this device. You can add players manually and run the games without an account.</p>
+      <h3>Let players check in on their phones</h3>
+      <p>Enabling phone check-in copies this session, including player names and results, to a shared online session. Players with its link can see the session board and check themselves in. Only this organizer browser can manage it.</p>
+      <p class="muted">Internet is needed on every device. No sign-in form or membership is required. Keep this browser's site data to retain organizer access.</p>
+      ${btn('Enable phone check-in','enable-sharing','','primary full')}`}
+    <p class="form-error" role="alert"></p>
+  </div>`);
 }
 async function downloadQrSign(button) {
   const {title,instruction,modeLabel,expiresAt}=button.dataset;
@@ -1558,6 +1599,48 @@ async function downloadQrSign(button) {
     button.disabled=false;
   }
 }
+function playerResultsSheet(){
+  const players=playersWithResults(s()).map(player=>({value:player.id,label:player.name,detail:player.skill}));
+  if(!players.length)throw new Error('Save a game before sharing player results.');
+  formSheet('Player results QR','player-results-form',`
+    <p>Choose a player to show their completed games in this session.</p>
+    ${picker('resultsPlayer','Player',players)}
+    ${store.live
+      ?'<p class="muted">Anyone with this link can view the results for 7 days. Generating a new link replaces the previous one for that player.</p>'
+      :'<p class="muted">Preview the results in this browser. Sharing with a phone copies this session, including player names and scores, to an online session.</p>'}
+    <div id="player-results-qr" aria-live="polite"></div>`,
+    store.live?'Generate results QR':'Preview results',
+    !store.live&&navigator.onLine?btn('Enable online sharing','enable-results-sharing','','secondary'):'');
+}
+
+async function generatePlayerResults(form, playerId){
+  const url=new URL('./',location.href);
+  if(!store.live){
+    url.hash=`player-results/local/${previewPlayerResults(s(),playerId)}`;
+    window.open(url.href,'_blank','noopener');
+    return;
+  }
+  const result=form.querySelector('#player-results-qr');
+  result.textContent='Generating results QR…';
+  try{
+    const {token,expires_at}=await store.createPlayerResultsLink(playerId);
+    url.hash=`player-results/${token}`;
+    const {toDataURL}=await import('../vendor/qrcode.js');
+    const qr=await toDataURL(url.href,{width:280,margin:4,color:{dark:'#173f35',light:'#ffffff'}});
+    result.innerHTML=`<div class="qr-result">
+      <img src="${qr}" alt="QR code for player results" width="280" height="280">
+      <label for="player-results-link">Player results link</label>
+      <input id="player-results-link" readonly value="${esc(url.href)}">
+      <div class="qr-actions"><a class="btn secondary" href="${esc(url.href)}" target="_blank" rel="noopener">Open results</a>
+      ${btn('Copy link','copy-player-results-link','','secondary')}</div>
+      <small>Expires ${esc(formatDate(expires_at))} PHT.</small>
+      ${isLocalhost(location.hostname)?'<p class="callout">Use the deployed website to generate a QR for another device.</p>':''}
+    </div>`;
+  }catch(error){
+    result.textContent='';
+    throw error;
+  }
+}
 async function doRun(command,payload={},message) { await store.run(command,payload);if(message)notify(message); }
 function confirmSheet(title,message,action,attrs='') { openSheet(title,`<div class="sheet-form"><p>${message}</p><div class="sheet-footer">${btn('Keep playing','close','','secondary')}${btn('Confirm',action,attrs,'primary')}</div><p class="form-error" role="alert"></p></div>`); }
 document.addEventListener('click',async event=>{
@@ -1573,6 +1656,17 @@ document.addEventListener('click',async event=>{
       if(!organizer())return;
       stageHistory(s(),'tournament',id);
       location.href='./#history';
+      return;
+    }
+    if(action==='player-results'&&organizer()){playerResultsSheet();return;}
+    if(action==='enable-results-sharing'&&organizer()){
+      target.disabled=true;
+      await store.enableSharing({results:true});
+      return;
+    }
+    if(action==='copy-player-results-link'&&organizer()){
+      await navigator.clipboard.writeText(dialog.querySelector('#player-results-link').value);
+      notify('Link copied');
       return;
     }
     if(action==='enable-sharing'){
@@ -1703,26 +1797,33 @@ document.addEventListener('click',async event=>{
     if(action==='share'){await shareSheet(target.dataset.court?{courtId:target.dataset.court,mode}:null);return;}
     if(action==='create-invite'){
       target.disabled=true;
+      if(store.live&&!navigator.onLine)throw new Error('Connect to the internet to create a shared check-in link.');
+      const alert=dialog.querySelector('.form-error');
+      if(alert)alert.textContent='';
       const role=target.dataset.role;
       const scope=target.dataset.court?{courtId:target.dataset.court,mode:target.dataset.mode}:null;
       const resultBox=dialog.querySelector('#share-result');
       const result=await store.invite(role,scope);
-      const url=new URL(location.href);
-      url.search=new URLSearchParams({live:store.live?'1':'0',...(store.live?{session:store.clubId}:{}),role,invite:result.token});
+      const url=new URL('club.html',location.href);
+      url.search=new URLSearchParams({live:store.live?'1':'0',role,invite:result.token});
+      if(store.live)url.searchParams.set('session',store.clubId);
+      else if(store.platformClub)url.searchParams.set('club',store.clubId);
       url.hash=role==='display'?'display/courts':`${scope?.mode||'open'}/courts`;
       const {toDataURL}=await import('../vendor/qrcode.js');const qr=await toDataURL(url.href,{width:280,margin:4,color:{dark:'#173f35',light:'#ffffff'}});
       const display=role==='display';
       const title=scope?s().courts.find(court=>court.id===scope.courtId)?.name||'Court check-in':s().session.title;
       const modeLabel=scope?modes[scope.mode]:display?'Court display':'Player check-in';
-      const instruction=scope?'Scan to check in to this court':display?'Scan to open the court display':'Scan to join this session';
+      const invitationType=scope?'court check-in':display?'read-only display':'player check-in';
+      const instruction=!store.live?'Open the check-in link in this browser to preview.':scope?'Scan to check in to this court':display?'Scan to open the court display':'Scan to join this session';
       const printAttrs=`data-title="${esc(title)}" data-instruction="${esc(instruction)}" data-mode-label="${esc(modeLabel)}" data-expires-at="${esc(result.expires_at)}"`;
       if(dialog.open&&resultBox?.isConnected)resultBox.innerHTML=`<div class="qr-result">
-        <img src="${qr}" alt="QR code for ${scope?'court check-in':display?'read-only display':'player check-in'}" width="280" height="280">
+        <img src="${qr}" alt="${store.live?'QR':'Local QR'} code for ${invitationType}" width="280" height="280">
         <p>${instruction}</p>
         <label for="invite-link">${scope?'Court check-in link':'Session link'}</label>
         <input id="invite-link" readonly value="${esc(url.href)}">
         <div class="qr-actions">
-          ${btn(icon('download')+' Download print sign','download-qr-sign',printAttrs,'primary')}
+          ${store.live?btn(icon('download')+' Download print sign','download-qr-sign',printAttrs,'primary')
+          :`<a class="btn primary" href="${esc(url.href)}" target="_blank" rel="noopener">Open check-in in new tab</a>`}
           ${btn('Copy link','copy-link','','secondary')}
         </div>
         <small>Expires ${formatDate(result.expires_at)} PHT.</small>
@@ -1737,7 +1838,11 @@ document.addEventListener('click',async event=>{
     if(action==='guest-leave'){await store.guest('leave',{});return;}
   } catch(error) {showError(error);target.disabled=false;}
 });
-function showError(error) { const el=dialog.open?dialog.querySelector('.form-error'):document.querySelector('.form-error');if(el){el.textContent=error.message;el.tabIndex=-1;el.focus();}else notify(error.message,true); }
+function showError(error) {
+  const message=isConnectionError(error)?'Couldn’t reach Dill Next’s online service. Check your internet connection and try again.':error.message;
+  const el=dialog.open?dialog.querySelector('.form-error'):document.querySelector('.form-error');
+  if(el){el.textContent=message;el.tabIndex=-1;el.focus();}else notify(message,true);
+}
 document.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target, fields=new FormData(form), data=Object.fromEntries(fields), submit=form.querySelector('[type="submit"]');
@@ -1745,6 +1850,11 @@ document.addEventListener('submit',async event=>{
   try {
     if(form.id==='signin-form'){await store.signIn(data.email,data.password);return;}
     if(form.id==='guest-form'){await store.guest('join',{name:data.name,skill:data.skill,partner:data.partner||''});return;}
+    if(form.id==='player-results-form'&&organizer()){
+      form.querySelector('.form-error').textContent='';
+      await generatePlayerResults(form,data.resultsPlayer);
+      return;
+    }
     if(form.id==='add-player-form'){
       // One logical mutation keeps a new player and their check-in together.
       const before=store.version;
@@ -1847,11 +1957,15 @@ try {
   readRoute();
   dismissWorkspaceLaunch(true);
   const url=new URL(location.href);
-  if(url.searchParams.has('shareScore')&&organizer()){
+  if(url.searchParams.has('shareResults')&&organizer()){
+    url.searchParams.delete('shareResults');
+    history.replaceState(null,'',url);
+    playerResultsSheet();
+  }else if(url.searchParams.has('shareScore')&&organizer()){
     const matchId=url.searchParams.get('shareScore');
     url.searchParams.delete('shareScore');
     history.replaceState(null,'',url);
-    await shareStaffScoreSheet(matchId).catch(error=>notify(error.message,true));
+    await shareStaffScoreSheet(matchId).catch(showError);
   }else if(url.searchParams.has('share')&&organizer()){
     const courtId=url.searchParams.get('court');
     const kind=url.searchParams.get('playMode');
@@ -1866,7 +1980,7 @@ try {
     ? `<section class="welcome"><h1>Couldn’t connect to staff scoring</h1><p>Check your connection and try again.</p>${btn('Try again','reload','','primary')}</section>`
     : store.token&&/expired|retired|revoked/i.test(error.message)
     ? `<section class="welcome"><h1>This link is unavailable.</h1><p>Ask the organizer for a current Open Play or Tournament QR code.</p>${btn('Open Play on this device','demo','','primary')}</section>`
-    : `<section class="welcome"><h1>Connect to your session.</h1><p class="error">${esc(error.message)}</p><p>This shared session is unavailable. Try again, or start Open Play on this device.</p>${btn('Try again','reload','','primary')}${btn('Open Play on this device','demo','','secondary')}</section>`;
+    : `<section class="welcome"><h1>Connect to your session.</h1><p class="error">${isConnectionError(error)?'Check your internet connection to open a shared session.':esc(error.message)}</p><p>Try again, or start Open Play on this device.</p>${btn('Try again','reload','','primary')}${btn('Open Play on this device','demo','','secondary')}</section>`;
   document.querySelector('[data-action="reload"]')?.addEventListener('click',()=>location.reload());
 }
 
